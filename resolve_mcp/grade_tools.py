@@ -266,7 +266,7 @@ def match_reference(ref_path: str, strength: float = 0.8, node: Any = "auto", sc
             try:
                 src = lm.load_image(frame_path)
                 look = lm.fit_look(ref, src, strength=strength, protect_skin=protect_skin)
-                lut = lm.look_to_lut(look)
+                lut = lm.look_to_lut(look, source=src)
             except ValueError as e:
                 skipped.append({"clip": name, "reason": str(e)})
                 continue

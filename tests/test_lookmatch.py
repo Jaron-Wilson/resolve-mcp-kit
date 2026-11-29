@@ -189,3 +189,50 @@ def test_cli_writes_lut_and_preview(tmp_path):
     assert lm.read_cube(str(tmp_path / "x.cube")).shape == (33, 33, 33, 3)
     with Image.open(tmp_path / "p.jpg") as im:
         assert im.height == 360 and im.width > 3 * 360
+
+
+def night(seed=0, h=200, w=300, bright=False):
+    """A night sky over black tree silhouettes: underexposed (phone) or bright and contrasty (astro photo)."""
+    rng = np.random.default_rng(seed)
+    y = np.linspace(0, 1, h)[:, None, None] * np.ones((1, w, 1))
+    tint = np.array([0.9, 1.0, 1.1])
+    if bright:
+        img = (0.12 + 0.25 * y) * tint
+        img[:, w // 3: w // 2] += 0.25                       # a milky way band
+        ground = 0.01
+    else:
+        img = (0.045 + 0.03 * y) * tint + rng.normal(0, 0.002, (h, w, 1))
+        img[h // 2: h // 2 + 20, w // 2: w // 2 + 60] += 0.06  # a faint cloud glow
+        ground = 0.04                         # a phone's raised black, about 10 of 255 (like the real night shot)
+    img[int(h * 0.7):] = ground + rng.normal(0, 0.01 if bright else 0.003, (h - int(h * 0.7), w, 1))  # silhouettes
+    ys, xs = rng.integers(0, int(h * 0.65), 300), rng.integers(0, w, 300)
+    img[ys, xs] = rng.uniform(0.6, 1.0, (300, 1)) if bright else rng.uniform(0.15, 0.35, (300, 1))
+    return np.clip(img, 0, 1)
+
+
+def test_dark_source_keeps_black_blacks_and_contrast():
+    """Regression: an underexposed night shot matched to a bright astro photo came out flat gray (the mean
+    transfer lifted the black point and crushed contrast)."""
+    src, ref = night(), night(1, bright=True)
+    L = lambda a: lm.rgb_to_oklab(a.reshape(-1, 3))[:, 0]  # noqa: E731
+    look = lm.fit_look(ref, src, strength=1.0)
+    assert look.stats["dark_source"]
+    out = lm.apply_lut(lm.look_to_lut(look, source=src), src)       # as Resolve would apply the LUT
+    p_out, p_ref, p_src = (np.percentile(L(a), [1, 99]) for a in (out, ref, src))
+    assert abs(p_out[0] - p_ref[0]) < 0.06 and p_out[0] < 0.1          # blacks stay black, not gray
+    assert p_out[1] - p_out[0] > 0.4 * (p_ref[1] - p_ref[0])          # contrast is kept
+    assert p_out[1] - p_out[0] > p_src[1] - p_src[0]                  # and grows from the flat source
+    # silhouettes are not tinted
+    lab = lm.rgb_to_oklab(out[int(src.shape[0] * 0.7):].reshape(-1, 3))
+    assert np.percentile(np.hypot(lab[:, 1], lab[:, 2]), 99) < 0.01      # invisible at this lightness
+
+
+def test_black_point_lift_is_capped():
+    """A matte reference with gray blacks raises the source's blacks only a little."""
+    src = scene()
+    lab = lm.rgb_to_oklab(scene(3).reshape(-1, 3))
+    lab[:, 0] = 0.45 + lab[:, 0] * 0.5                                  # everything above L 0.45
+    ref = np.clip(lm.oklab_to_rgb(lab), 0, 1).reshape(src.shape)
+    look = lm.fit_look(ref, src, strength=1.0)
+    s1 = np.percentile(lm.rgb_to_oklab(src.reshape(-1, 3))[:, 0], 1)
+    assert look.lightness(np.array([s1]))[0] <= s1 + 0.06 + 1e-6

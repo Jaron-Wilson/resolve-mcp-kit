@@ -344,9 +344,12 @@ node's key mix, or switch it off like any other node.
 **How it works.** It exports the frame under the playhead (`Project.ExportCurrentFrameAsStill`), crops flat borders off
 both images (letterbox bars, the flat parts of a screenshot's UI), and fits the look in Oklab, a perceptual color space:
 a Monge-Kantorovich linear transfer of the colors' mean and covariance (so tone-dependent tints, such as cool shadows and
-warm highlights, come across) plus a lightness histogram match for contrast, smoothed and slope-limited so it does not
-band. Safeguards: gains are clipped, the overall shift is capped, skin tones and bright neutrals get only part of the
-shift, chroma growth is capped, and out-of-gamut colors lose saturation instead of clipping. `strength` (0 to 1, default
+warm highlights, come across) plus a lightness histogram match for contrast, anchored at the black point (the frame's
+1st percentile goes to the reference's, a lift capped), smoothed and slope-limited so it does not band or turn blacks
+gray. A very dark frame (median luma under 0.1, an underexposed night shot) gets a gentler, noise-aware curve, and the
+LUT nodes nearest black are fitted to the frame's own dark colors so a raised phone black can still reach true black.
+Safeguards: gains are clipped, the overall shift is capped, skin tones, bright neutrals and near-black get only part of
+the shift, chroma growth is capped, and out-of-gamut colors lose saturation instead of clipping. `strength` (0 to 1, default
 0.8) blends toward the original. The code is `resolve_mcp/lookmatch.py` (numpy only) and `resolve_mcp/grade_tools.py`.
 
 **Which node gets it.** Resolve's scripting cannot add nodes, and this never touches a node with a grade. With
