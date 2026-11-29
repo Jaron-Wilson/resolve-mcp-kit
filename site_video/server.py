@@ -27,6 +27,10 @@ POST /api/signin               {"url"} open a sign-in window on THIS computer's 
 POST /api/signin/import        {"url", "state"} save a sign-in sent by the browser extension
 GET  /api/signin/extension.zip the browser extension; its config.js holds this server's own address (from the request)
 GET  /api/info                 voices, script models and editors this server offers
+POST /api/grade/match?name=&strength=&node=&scope=&track=   the raw bytes of a reference image: grade the clip under
+                               Resolve's playhead (scope clip) or every clip of a track or the timeline to match its
+                               look, as a LUT on a free node (see grade.py and resolve_mcp/grade_tools.py)
+GET  /api/grade/preview/<file> the before | after | reference image of a match
 
 Over HTTP a job's media must be uploads, or files inside the folders in SITE_VIDEO_MEDIA_DIRS (separated by the
 system's path separator), so a request cannot reach other files on this computer.
@@ -243,6 +247,18 @@ def make_handler(q: Queue):
                         import threading
                         threading.Thread(target=session.signin, args=(site,), daemon=True).start()
                         return self._send(202, {"opened": True, **session.status(site)})
+                if u.path == "/api/grade/match" and method == "POST":
+                    # grade the clip in this computer's Resolve to match the image in the body (see grade.py)
+                    from . import grade
+                    code, out = grade.match_upload(q, self.rfile, int(self.headers.get("Content-Length") or 0), qs)
+                    return self._send(code, out)
+                if parts[:3] == ["api", "grade", "preview"] and len(parts) == 4 and method in ("GET", "HEAD"):
+                    from . import grade
+                    path = grade.preview_path(parts[3])
+                    if not path:
+                        return self._send(404, {"error": "no such preview"})
+                    with open(path, "rb") as f:
+                        return self._send(200, f.read(), "image/jpeg")
                 if parts[:2] != ["api", "jobs"] and u.path != "/api/info":
                     return self._send(404, {"error": "not found"})
                 if u.path == "/api/info":

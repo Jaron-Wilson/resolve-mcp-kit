@@ -29,6 +29,8 @@ def _text_files():
     for base, dirs, files in os.walk(ROOT):
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
         for name in files:
+            if name in SKIP_DIRS:             # a git worktree's .git is a file naming the main checkout
+                continue
             path = os.path.join(base, name)
             if os.path.abspath(path) == os.path.abspath(__file__):
                 continue

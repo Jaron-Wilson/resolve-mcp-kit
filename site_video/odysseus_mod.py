@@ -1,5 +1,9 @@
 """site-video as an Odysseus mod (odysseus-mod.json at the repo root): a tab with the queue page, and chat tools.
 
+match_clip_to_image takes the image attached in the chat: it reads Odysseus's uploads index (uploads.json in the
+uploads folder, found next to this mod's data folder, or set uploads_dir in settings.json) for the newest image of
+the calling chat session, and sends it to the queue's /api/grade/match.
+
 Two ways to run, chosen in the mod's settings:
 - remote: "Queue address" points at a site-video queue on another machine (the one with DaVinci Resolve); the page,
   its API and the tools go there.
@@ -71,6 +75,21 @@ TOOLS = [
         "description": "The newest site videos: queued, in progress and finished.",
         "parameters": {"type": "object", "properties": {"limit": {"type": "integer"}}}},
      "x-odysseus": {"keywords": ["videos"], "read_only": True}},
+    {"type": "function", "function": {
+        "name": "match_clip_to_image",
+        "description": ("Grade a clip in DaVinci Resolve so it matches the look of a reference image (color balance, "
+                        "contrast, saturation, tone), as a LUT on a free color node. Use when the user says 'match this "
+                        "clip to this image', 'make it look like this screenshot', 'copy this look/grade'. The image is "
+                        "the one attached in this chat unless they give a link. It grades the clip under Resolve's "
+                        "playhead, or every clip of a track or the timeline, and never overwrites an existing grade."),
+        "parameters": {"type": "object", "properties": {
+            "image": {"type": "string", "description": "Leave out for the image attached in this chat (the newest one). Or the attached image's file name, or an http(s) link to an image"},
+            "strength": {"type": "number", "description": "0..1, how far to go toward the reference (default 0.8; 'subtle' about 0.5, 'exactly' 1)"},
+            "scope": {"type": "string", "enum": ["clip", "track", "timeline"], "description": "clip (default): the clip under the playhead; track: every clip on that track; timeline: every video clip"},
+            "track": {"type": "integer", "description": "Video track number for scope track (default: the current clip's track)"},
+            "node": {"type": "string", "description": "auto (default), a node label, or a node number"}}}},
+     "x-odysseus": {"keywords": ["grade", "look", "lut", "match", "color", "colour", "clip", "resolve"],
+                    "read_only": False}},
 ]
 
 
@@ -160,8 +179,103 @@ def _job_text(j, base):
     return line
 
 
-def tool(name, args):
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp")
+MAX_IMAGE = 40 << 20
+
+
+def uploads_dir():
+    """Odysseus's chat uploads folder: the setting, ODYSSEUS_UPLOADS_DIR, or <data>/uploads next to <data>/mods."""
+    s = read_json(SETTINGS, {}) or {}
+    for d in (s.get("uploads_dir"), os.environ.get("ODYSSEUS_UPLOADS_DIR"),
+              os.path.join(DATA, "..", "..", "..", "uploads")):
+        if d and os.path.isfile(os.path.join(d, "uploads.json")):
+            return os.path.realpath(d)
+    return None
+
+
+def attached_image(session: str, user: str, want: str = ""):
+    """(bytes, name) of the newest image attached in this chat (or the one named `want`), else ValueError.
+
+    Only uploads of this chat session are looked at, and only the user's own when Odysseus says who they are."""
+    root = uploads_dir()
+    if not root:
+        raise ValueError("cannot find Odysseus's uploads folder; set uploads_dir in this mod's settings, "
+                         "or give the image as a link")
+    if not session:
+        raise ValueError("no chat to take the attached image from; give the image as a link")
+    db = read_json(os.path.join(root, "uploads.json"), {}) or {}
+    rows = []
+    for r in db.values():
+        if not isinstance(r, dict) or r.get("session_id") != session:
+            continue
+        if user and user not in ("local", "odysseus-core") and r.get("owner") and r.get("owner") != user:
+            continue
+        name = str(r.get("original_name") or r.get("name") or "")
+        if not (str(r.get("mime") or "").startswith("image/") or name.lower().endswith(IMAGE_EXTS)):
+            continue
+        if want and want not in (name, r.get("name"), r.get("id")) and os.path.basename(want) != name:
+            continue
+        rows.append(r)
+    if not rows:
+        raise ValueError("no image is attached in this chat" + (f" named {want!r}" if want else "")
+                         + "; attach one (or give a link) and ask again")
+    r = max(rows, key=lambda x: str(x.get("uploaded_at") or ""))
+    path = os.path.realpath(str(r.get("path") or ""))
+    if not path.startswith(root + os.sep) or not os.path.isfile(path):
+        raise ValueError("the attached image is not in the uploads folder any more")
+    if os.path.getsize(path) > MAX_IMAGE:
+        raise ValueError(f"the image is over {MAX_IMAGE >> 20} MB")
+    with open(path, "rb") as f:
+        return f.read(), str(r.get("original_name") or r.get("name") or "reference.png")
+
+
+def linked_image(url: str):
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "site-video-refmatch"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        data = r.read(MAX_IMAGE + 1)
+    if len(data) > MAX_IMAGE:
+        raise ValueError(f"the image is over {MAX_IMAGE >> 20} MB")
+    name = os.path.basename(urlparse(url).path) or "reference.png"
+    return data, name
+
+
+def match_text(res, base):
+    lines = []
+    for g in res.get("graded") or []:
+        label = f" ({g['node_label']})" if g.get("node_label") else ""
+        again = " (replaced the earlier match)" if g.get("replaced_lut") else ""
+        lines.append(f"- {g['clip']}: node {g['node']}{label}{again}, LUT {g['lut']}. "
+                     f"Before | after | reference: {base}{g['preview_url']}")
+    for k in res.get("skipped") or []:
+        lines.append(f"- {k['clip']}: skipped, {k['reason']}")
+    head = (f"Matched {len(res.get('graded') or [])} clip(s) on timeline {res.get('timeline')!r} to the reference at "
+            f"strength {res.get('strength')}." if res.get("ok") else "Nothing was graded.")
+    return "\n".join([head] + lines + [res.get("note") or ""]).strip()
+
+
+def tool(name, args, ctx=None):
     base = os.environ.get("ODYSSEUS_MOD_BASE", f"/mods/{MOD_ID}")
+    if name == "match_clip_to_image":
+        ctx = ctx or {}
+        want = str(args.get("image") or "").strip()
+        if want.lower().startswith(("http://", "https://")):
+            data, fname = linked_image(want)
+        else:
+            data, fname = attached_image(ctx.get("session", ""), ctx.get("user", ""),
+                                         "" if want.lower() in ("", "attached", "latest", "this") else want)
+        from urllib.parse import urlencode
+        qs = urlencode({"name": fname, "strength": args.get("strength", 0.8), "scope": args.get("scope") or "clip",
+                        "track": args.get("track") or 0, "node": args.get("node") or "auto"})
+        conn, r = BACKEND.call("POST", "/api/grade/match?" + qs, data,
+                               {"Content-Type": "application/octet-stream", "Content-Length": str(len(data))})
+        try:
+            out = json.loads(r.read() or b"{}")
+        finally:
+            conn.close()
+        if r.status >= 400:
+            return {"error": out.get("error") or f"HTTP {r.status}"}
+        return {"output": match_text(out, base), "data": out}
     if name == "make_site_video":
         body = {"url": str(args.get("url") or "").strip(), "media": args.get("videos") or [],
                 "cursor": args.get("cursor") or "dot",
@@ -283,7 +397,9 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/mod/tools/") and method == "POST":
             try:
                 args = json.loads(self._body() or b"{}")
-                return self._send(200, tool(path.rsplit("/", 1)[1], args))
+                ctx = {"session": self.headers.get("X-Odysseus-Session", ""),
+                       "user": self.headers.get("X-Odysseus-User", "")}
+                return self._send(200, tool(path.rsplit("/", 1)[1], args, ctx))
             except Exception as e:
                 return self._send(200, {"error": str(e)[:500]})
         if path == "/settings" and method == "GET":
