@@ -2,8 +2,8 @@
   "manifest_version": 1,
   "id": "site-video",
   "name": "Site videos",
-  "version": "0.1.0",
-  "description": "Give it a link: it reads the website, writes a script, records the site in a browser, adds a voiceover and edits a promo video in DaVinci Resolve (or ffmpeg)",
+  "version": "0.2.0",
+  "description": "Give it a link: it reads the website, writes a script, records the site in a browser, adds a voiceover and edits a promo video in DaVinci Resolve (or ffmpeg). Also grades a Resolve clip to match the look of an image you attach",
   "author": "Jaron Wilson",
   "license": "MIT",
   "homepage": "https://github.com/Jaron-Wilson/resolve-mcp-kit",
@@ -24,7 +24,7 @@
     "tabs": [{ "id": "videos", "title": "Site videos", "icon": "gallery", "path": "/", "section": "create" }],
     "settings_path": "/settings"
   },
-  "tools": { "endpoint": "/mod/tools", "keywords": ["video", "videos", "promo", "walkthrough", "website", "resolve"] },
+  "tools": { "endpoint": "/mod/tools", "keywords": ["video", "videos", "promo", "walkthrough", "website", "resolve", "grade", "lut", "look"] },
   "tutorial": {
     "version": 1,
     "steps": [
@@ -34,7 +34,9 @@
         "body": "To edit in **DaVinci Resolve**, run `python -m site_video serve` on the computer with Resolve and give its address in settings. With no address, videos are made on this server and joined with ffmpeg.",
         "action": { "label": "Open settings", "settings": true } },
       { "title": "Ask in a chat",
-        "body": "In a chat, say *make a 2 minute video of https://example.com, make sure you show the pricing page*. Two videos are prepared at a time; edits take turns." }
+        "body": "In a chat, say *make a 2 minute video of https://example.com, make sure you show the pricing page*. Two videos are prepared at a time; edits take turns." },
+      { "title": "Match a look",
+        "body": "Attach a screenshot or photo in a chat and say *match this clip to this image*. The clip under Resolve's playhead gets a LUT that copies the image's color, contrast and tone, on an empty or **RefMatch** labelled node; existing grades are never overwritten. Say *the whole timeline* to match every clip." }
     ]
   }
 }

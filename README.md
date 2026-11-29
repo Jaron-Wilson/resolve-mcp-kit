@@ -273,7 +273,8 @@ Then run `opencode mcp list`.
 If you see `connected: false`, the `reason` says what to fix. See [Troubleshooting](#troubleshooting). Then try
 "List my projects" and "What is on my timeline?".
 
-**Skills.** `skills/davinci-resolve-editing` and `skills/website-promo-video` teach an agent the editing and video workflows.
+**Skills.** `skills/davinci-resolve-editing`, `skills/website-promo-video` and `skills/match-reference-look` teach an agent the
+editing, video and look matching workflows.
 Copy a folder to `~/.claude/skills/` (Claude Code) or `~/.config/opencode/skills/` (opencode; on Windows
 `%USERPROFILE%\.config\opencode\skills\`). A copy is also in `.claude/skills/`, so opening Claude Code in this folder picks them up.
 
@@ -301,6 +302,7 @@ Editing tools, only when `RESOLVE_MCP_ALLOW_WRITE=1` (the start scripts set it; 
 | `add_marker` | Timeline marker |
 | `save_project` | Save |
 | `render_formats_and_codecs`, `start_render`, `render_status` | Queue, start and watch a render |
+| `match_reference` | Grade the clip under the playhead (or a track, or the timeline) to match a reference image, as a LUT on a free node. See [Match a reference look](#match-a-reference-look) |
 | `make_site_video`, `edit_site_video`, `site_video_status`, `list_site_videos` | Use a site-video queue (`SITE_VIDEO_SERVER`, default `http://127.0.0.1:8940`) |
 
 ### MCP server settings
@@ -313,6 +315,8 @@ Editing tools, only when `RESOLVE_MCP_ALLOW_WRITE=1` (the start scripts set it; 
 | `RESOLVE_MCP_TOKEN` | unset | If set, requests need `Authorization: Bearer <token>` |
 | `RESOLVE_MCP_ALLOW_WRITE` | `0` (the start scripts set `1`) | Register the editing and render tools |
 | `RESOLVE_SCRIPT_API`, `RESOLVE_SCRIPT_LIB` | per system, below | Where Resolve's scripting module lives |
+| `RESOLVE_LUT_DIR` | Resolve's master LUT folder | Where `match_reference` writes its LUTs (in a `RefMatch` subfolder). Resolve must already scan this folder |
+| `RESOLVE_REFMATCH_DIR` | `~/RefMatch` | Where `match_reference` puts exported frames (deleted after use), uploaded references and previews |
 
 `sse` serves `/sse`. `streamable-http` serves `/mcp`.
 
@@ -330,6 +334,39 @@ The Windows paths were used by the author. The macOS and Linux paths come from B
 `127.0.0.1`. If the client is on another machine, bind to a LAN or VPN address only, set `RESOLVE_MCP_TOKEN` to a long
 random string, and never expose the port to the internet. The token is sent in clear text over plain HTTP, so it stops
 casual access, not someone watching your network.
+
+### Match a reference look
+
+Give it any image (a film still, a screenshot, a photo) and it grades a clip so the clip takes on that image's color
+balance, contrast, saturation and tone. The grade is a 33 point 3D LUT on one color node, so you can see it, change the
+node's key mix, or switch it off like any other node.
+
+**How it works.** It exports the frame under the playhead (`Project.ExportCurrentFrameAsStill`), crops flat borders off
+both images (letterbox bars, the flat parts of a screenshot's UI), and fits the look in Oklab, a perceptual color space:
+a Monge-Kantorovich linear transfer of the colors' mean and covariance (so tone-dependent tints, such as cool shadows and
+warm highlights, come across) plus a lightness histogram match for contrast, smoothed and slope-limited so it does not
+band. Safeguards: gains are clipped, the overall shift is capped, skin tones and bright neutrals get only part of the
+shift, chroma growth is capped, and out-of-gamut colors lose saturation instead of clipping. `strength` (0 to 1, default
+0.8) blends toward the original. The code is `resolve_mcp/lookmatch.py` (numpy only) and `resolve_mcp/grade_tools.py`.
+
+**Which node gets it.** Resolve's scripting cannot add nodes, and this never touches a node with a grade. With
+`node="auto"` it uses a node labelled `RefMatch`, else a node that already holds a RefMatch LUT (running it again
+replaces that LUT), else the last node if it is empty (a fresh clip's only node is). Otherwise the clip is skipped with a
+reason: on the Color page press Alt+S to add a serial node after your grade, label it `RefMatch` if you like, and run it
+again. Put the RefMatch node last: the look is matched to what the clip looks like before it.
+
+Three ways to run it, all on the computer with Resolve, with a project open:
+
+```
+python -m resolve_mcp.grade_tools look.png --strength 0.8              # the clip under the playhead
+python -m resolve_mcp.grade_tools look.png --scope timeline            # every video clip, each on its middle frame
+python -m resolve_mcp.lookmatch look.png frame.png -o look.cube --preview p.jpg   # no Resolve: just the LUT
+```
+
+The MCP tool is `match_reference` (write tools on). The queue answers `POST /api/grade/match` with the image as the body,
+which is what the Odysseus mod's `match_clip_to_image` chat tool uses. Each run writes a new `.cube` (about 1 MB) into
+`RefMatch` in the LUT folder and a before | after | reference preview JPEG into `RESOLVE_REFMATCH_DIR`; nothing is
+deleted. The grade lives in the open project until you save it in Resolve.
 
 ### Making the video in Resolve
 
@@ -510,6 +547,12 @@ With the MCP server running and a queue at `SITE_VIDEO_SERVER`, an agent can cal
 `odysseus-mod.json` and `site_video/odysseus_mod.py` let an Odysseus server run site-video as a tab and chat tools. You
 do not need this for anything above.
 
+Its `match_clip_to_image` tool grades a clip in Resolve to match an image attached in the chat ("match this clip to this
+image"). It reads Odysseus's uploads index (`uploads.json` in the uploads folder, found next to the mod's data folder;
+set `uploads_dir` in the mod's `settings.json` if yours is elsewhere) for the newest image of that chat, only that chat's
+and only the user's own, and sends it to the queue in the mod's settings, which runs `match_reference` next to Resolve. A
+link to an image works too.
+
 ### All site-video settings
 
 | Variable | Default | What |
@@ -618,7 +661,12 @@ A job's log is `log.txt` in its folder, and a failed stage's output is `stage.ou
   the MCP server's tools and arguments, the script checker, the queue, the HTTP API, length and voice parsing, the browser
   extension's address handling, and that no tailnet address or personal path is hardcoded.
 - **Run end to end on Linux (Ubuntu 24.04, Python 3.12):** the install above, the test suite, the queue and its page, and the MCP server answering `resolve_status` (it reports `connected: false` with a reason, as there is no Resolve), and a video made through
-  the ffmpeg editor of a small local page. The language model was a small stand-in server, not a real model: no real model was reachable from that machine.
+  the ffmpeg editor of a small local page.
+- **Look matching:** the transfer is tested on synthetic images (a known cast applied and removed, identity when the
+  reference is the frame, contrast, letterbox cropping, an extreme reference, skin protection, the .cube format) and
+  `match_reference`, the queue endpoint and the chat tool against a fake Resolve. It has not been run against a real
+  Resolve yet: `ExportCurrentFrameAsStill`, `SetLUT` with an absolute path, and what `GetToolsInNode` reports for a node
+  with only a LUT are unverified. The language model was a small stand-in server, not a real model: no real model was reachable from that machine.
 - **Developed on Windows with Resolve Studio 21.1:** the Resolve edit and render. They were not run again while this guide was written.
 - **Not tested:** `start-resolve-mcp.cmd` and every Windows command in this guide (the shell version was run); macOS anywhere; Resolve on Linux; free Resolve; the MCP editing tools (`add_title`, `append_clips`, codec keys
   for `start_render`) against a real Resolve, only against a fake; the browser extension and the sign-in window in a real browser while this guide was written; ElevenLabs, Kokoro and speech to text servers; the Odysseus mod outside its own tests.
