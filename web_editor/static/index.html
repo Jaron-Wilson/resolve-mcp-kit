@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Web editor</title>
+<script>/* relative addresses need the trailing slash when served under a path */ if (!/\/$|\.html$/.test(location.pathname)) location.replace(location.pathname + "/" + location.search);</script>
+<link rel="stylesheet" href="static/css/editor.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%23333'/%3E%3Ccircle cx='8' cy='8' r='3' fill='%234aa3ff'/%3E%3C/svg%3E">
+</head>
+<body>
+<div id="app">
+  <header id="topbar">
+    <div class="tb-left"><span class="brand" data-icon="logo"></span><span class="brand-name">Web editor</span>
+      <span class="menu"><button data-act="new-edit" title="New edit">New</button><button data-act="open-edit" title="Open a saved edit">Open</button><button data-act="save" title="Save (Ctrl+S)">Save</button></span></div>
+    <div class="tb-center"><input id="edit-name" spellcheck="false" value="Untitled edit" title="Edit name"><span id="save-state"></span></div>
+    <div class="tb-right"><span id="resolve-state" title="DaVinci Resolve connector">Resolve: checking</span></div>
+  </header>
+
+  <main id="pages">
+    <!-- the viewer is one canvas, moved into whichever page is showing -->
+    <section class="page" data-page="media">
+      <div class="panel grow"><div class="ph"><span>Media Pool</span><span class="ph-tools"><button data-act="import">Import Media</button><button data-act="test-media">Make Test Media</button></span></div>
+        <div class="pool pool-grid" data-pool></div></div>
+    </section>
+
+    <section class="page" data-page="cut"><div class="placeholder"><div data-icon="cut"></div><p>The Cut page is not in this version. Use the Edit page.</p></div></section>
+    <section class="page" data-page="fusion"><div class="placeholder"><div data-icon="fusion"></div><p>Fusion is not in this version.</p></div></section>
+    <section class="page" data-page="fairlight"><div class="placeholder"><div data-icon="fairlight"></div><p>Fairlight is not in this version. Clip audio plays and renders as it is.</p></div></section>
+
+    <section class="page" data-page="edit">
+      <div class="row top">
+        <div class="panel pool-panel"><div class="ph"><span>Media Pool</span><span class="ph-tools"><button data-act="import" title="Import Media">Import</button><button data-act="test-media" title="Make Test Media">Test</button></span></div>
+          <div class="pool pool-list" data-pool></div></div>
+        <div class="panel viewer-panel"><div class="ph"><span>Timeline Viewer</span><span class="ph-tools"><span class="tc" data-tc></span></span></div>
+          <div class="viewer-slot"></div>
+          <div class="transport" data-transport></div></div>
+        <div class="panel inspector"><div class="ph"><span>Inspector</span></div><div id="inspector"></div></div>
+      </div>
+      <div class="panel timeline-panel">
+        <div class="ph tl-toolbar">
+          <span class="tools"><button data-tool="select" title="Selection Mode (A)"></button><button data-tool="blade" title="Blade Edit Mode (B)"></button>
+            <button data-act="split" title="Split clip at playhead (Ctrl+B)"></button><button data-act="snap" class="toggle on" title="Snapping (N)"></button></span>
+          <span class="tools"><button data-act="insert" title="Insert Clip (F9)">F9</button><button data-act="overwrite" title="Overwrite Clip (F10)">F10</button><button data-act="append" title="Append at End (Shift+F12)">Append</button></span>
+          <span class="tl-zoom"><span>Zoom</span><input type="range" min="0" max="100" value="40" id="tl-zoom"></span>
+        </div>
+        <div id="timeline"></div>
+      </div>
+    </section>
+
+    <section class="page" data-page="color">
+      <div class="row top">
+        <div class="panel lut-panel"><div class="ph"><span>LUTs</span><span class="ph-tools"><button data-act="lut-upload" title="Add a .cube LUT">Add</button></span></div><div id="lut-list"></div>
+          <div class="ph sub"><span>Clip</span></div><div id="clip-info"></div></div>
+        <div class="panel viewer-panel"><div class="ph"><span data-viewer-title>Viewer</span><span class="ph-tools"><button data-act="bypass" class="toggle" title="Bypass all grades (Shift+D)">Bypass</button><span class="tc" data-tc></span></span></div>
+          <div class="viewer-slot"></div>
+          <div class="transport" data-transport></div></div>
+        <div class="panel node-panel"><div class="ph"><span>Nodes</span><span class="ph-tools"><button data-act="node-add" title="Add Serial Node (Alt+S)">+ Serial</button><button data-act="node-bypass" title="Enable or disable the current node (Ctrl+D)">Ctrl+D</button><button data-act="node-delete" title="Delete node">Delete</button><button data-act="node-reset" title="Reset the node's grade">Reset</button></span></div>
+          <div id="nodes"></div></div>
+      </div>
+      <div class="panel clip-strip-panel"><div id="clip-strip"></div></div>
+      <div class="row bottom">
+        <div class="panel palette"><div class="ph tabs" id="palette-tabs"><button data-pal="primaries" class="on">Primaries</button><button data-pal="curves">Curves</button><span class="ph-tools"><span id="node-name"></span></span></div>
+          <div class="pal" data-pal-body="primaries" id="primaries"></div>
+          <div class="pal hidden" data-pal-body="curves" id="curves"></div></div>
+        <div class="panel scopes-panel"><div class="ph"><span>Scopes</span><span class="ph-tools"><select id="scope-a"><option value="parade">Parade</option><option value="waveform">Waveform</option><option value="vectorscope">Vectorscope</option><option value="histogram">Histogram</option></select><select id="scope-b"><option value="">1 up</option><option value="vectorscope" selected>Vectorscope</option><option value="waveform">Waveform</option><option value="parade">Parade</option><option value="histogram">Histogram</option></select></span></div>
+          <div id="scopes"><canvas id="scope-canvas-a"></canvas><canvas id="scope-canvas-b"></canvas></div></div>
+      </div>
+    </section>
+
+    <section class="page" data-page="deliver">
+      <div class="row top">
+        <div class="panel render-settings"><div class="ph"><span>Render Settings</span></div><div id="render-settings"></div></div>
+        <div class="panel viewer-panel"><div class="ph"><span>Viewer</span><span class="ph-tools"><span class="tc" data-tc></span></span></div>
+          <div class="viewer-slot"></div>
+          <div class="transport" data-transport></div></div>
+        <div class="panel render-queue"><div class="ph"><span>Render Queue</span><span class="ph-tools"><button data-act="render-all" class="primary">Render All</button></span></div><div id="render-queue"></div>
+          <div class="ph sub"><span>DaVinci Resolve</span><span class="ph-tools"><button data-act="resolve-quit" title="Quit the headless Resolve this editor started">Quit headless</button></span></div><div id="resolve-panel"></div></div>
+      </div>
+      <div class="panel deliver-timeline"><div id="deliver-timeline"></div></div>
+    </section>
+  </main>
+
+  <nav id="pagebar">
+    <button data-page="media" title="Media (Shift+2)"><span data-icon="media"></span>Media</button>
+    <button data-page="cut" title="Cut (Shift+3)"><span data-icon="cut"></span>Cut</button>
+    <button data-page="edit" title="Edit (Shift+4)"><span data-icon="edit"></span>Edit</button>
+    <button data-page="fusion" title="Fusion (Shift+5)"><span data-icon="fusion"></span>Fusion</button>
+    <button data-page="color" title="Color (Shift+6)"><span data-icon="color"></span>Color</button>
+    <button data-page="fairlight" title="Fairlight (Shift+7)"><span data-icon="fairlight"></span>Fairlight</button>
+    <button data-page="deliver" title="Deliver (Shift+8)"><span data-icon="deliver"></span>Deliver</button>
+  </nav>
+</div>
+<div id="viewer-host" class="hidden"><canvas id="viewer"></canvas></div>
+<div id="menu" class="ctx hidden"></div>
+<div id="toast" class="hidden"></div>
+<input type="file" id="file-media" multiple accept="video/*,image/*,audio/*,.mov,.mxf,.mkv" class="hidden">
+<input type="file" id="file-lut" accept=".cube" class="hidden">
+<script type="module" src="static/js/app.js"></script>
+</body>
+</html>
