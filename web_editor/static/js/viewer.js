@@ -141,6 +141,8 @@ export class Viewer {
       this.srcTex.set(el, t);
     }
     gl.bindTexture(gl.TEXTURE_2D, t.tex);
+    // nothing to upload yet: a still that has not loaded, a video with no frame (a black upload would stick)
+    if (isVideo ? el.readyState < 2 : !(el.complete && el.naturalWidth)) return t.uploaded ? t.tex : null;
     if (isVideo || !t.uploaded) {
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
       gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);

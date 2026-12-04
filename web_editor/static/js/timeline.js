@@ -1,8 +1,11 @@
-// The Edit page: a two video track timeline with linked clip audio, the media pool and the Inspector.
+// The timeline: track headers (lock, auto select, enable, solo, mute), the ruler with markers, video clips with
+// thumbnails, linked clip audio with waveforms, the playhead, and the selection, trim and blade tools.
 
-import { $, $$, el, scrub, contextMenu } from "./ui.js";
+import { $, el, contextMenu } from "./ui.js";
+import { icon } from "./icons.js";
 
-const RULER = 26, VH = 52, AH = 34;
+const RULER = 30, VH = 58, AH = 46, BAR = 15;
+export const FLAG_COLORS = { Blue: "#3f7fd9", Cyan: "#35b6c4", Green: "#4cb35b", Yellow: "#d8c23a", Red: "#d9483f", Pink: "#d465b0", Purple: "#8f62d6", Fuchsia: "#c44fc4", Rose: "#e07b8f", Lavender: "#a89be0", Sky: "#7bc0e8", Mint: "#7ed6b0", Lemon: "#e8e07b", Sand: "#c9b58a", Cocoa: "#8a6a4a", Cream: "#efe6cf" };
 
 export class Timeline {
   constructor(app, root, { interactive = true } = {}) {
@@ -22,6 +25,7 @@ export class Timeline {
     this.playhead = el("div", { class: "playhead" });
     this.bladeLine = el("div", { class: "blade-line hidden" });
     new ResizeObserver(() => this.render()).observe(root);
+    this.body.addEventListener("scroll", () => { this.heads.scrollTop = this.body.scrollTop; });
     if (interactive) this._wire();
   }
 
@@ -42,10 +46,37 @@ export class Timeline {
     this.render();
   }
 
+  zoomValueFor(ppf) {
+    return Math.max(0, Math.min(100, ((Math.log(ppf) - Math.log(0.05)) / (Math.log(12) - Math.log(0.05))) * 100));
+  }
+
   x(frame) { return frame * this.ppf; }
   frameAt(clientX) {
     const r = this.body.getBoundingClientRect();
     return Math.max(0, Math.round((clientX - r.left + this.body.scrollLeft) / this.ppf));
+  }
+
+  _head(tr) {
+    const app = this.app;
+    const key = `${tr.kind === "video" ? "V" : "A"}${tr.n}`;
+    const ts = app.trackState(key);
+    const btn = (cls, title, html, on, fn) => el("button", { class: `tbtn ${cls}${on ? " on" : ""}`, title, html,
+      onclick: (e) => { e.stopPropagation(); fn(); } });
+    const count = this.app.state.clips.filter((c) => c.track === tr.n && (tr.kind === "video" || (app.media[c.media] || {}).audio)).length;
+    const head = el("div", { class: `tl-head ${tr.kind}${ts.lock ? " locked" : ""}`, style: `top:${tr.y}px;height:${tr.h}px` },
+      el("div", { class: "tname" }, el("b", {}, key), el("span", {}, tr.kind === "video" ? `Video ${tr.n} · ${count} Clip${count === 1 ? "" : "s"}` : `Audio ${tr.n}`)));
+    if (!this.interactive) return head;
+    head.append(btn(ts.lock ? "lockon on" : "", ts.lock ? "Unlock track" : "Lock track", icon("lock"), ts.lock, () => app.toggleTrack(key, "lock")),
+      btn("as", "Auto Track Selector: edits at the playhead and Up/Down use this track", icon("autosel"), ts.as !== false, () => app.toggleTrack(key, "as")));
+    if (tr.kind === "video") {
+      head.append(btn(ts.off ? "offv" : "on", ts.off ? "Enable video track (it is hidden and not rendered)" : "Disable video track (hide it and leave it out of renders)",
+        icon("monitor"), !ts.off, () => app.toggleTrack(key, "off")));
+    } else {
+      head.append(btn("solo", "Solo (playback)", "S", ts.solo, () => app.toggleTrack(key, "solo")),
+        btn("mute", "Mute (playback; renders keep clip audio in this version)", "M", ts.mute, () => app.toggleTrack(key, "mute")),
+        el("span", { class: "tchan" }, "2.0"));
+    }
+    return head;
   }
 
   render() {
@@ -56,30 +87,43 @@ export class Timeline {
     this.inner.style.width = `${width}px`;
     this.inner.innerHTML = "";
     this.heads.innerHTML = "";
-    this.heads.append(el("div", { class: "tl-head", style: `top:0;height:${RULER}px` }, el("span", { class: "tc", "data-tc-small": "" }, this.app.tc(S.playhead))));
-    // ruler
+    this.heads.append(el("div", { class: "tl-head corner", style: `top:0;height:${RULER}px` }, el("span", { class: "tc", "data-tc-small": "" }, this.app.tc(S.playhead))));
     const ruler = el("div", { class: "tl-ruler" });
     const rc = el("canvas");
     ruler.append(rc);
     this.inner.append(ruler);
     this._drawRuler(rc, width);
+    for (const mk of S.markers || []) {
+      const m = el("div", { class: "tl-marker", style: `left:${this.x(mk.frame)}px;background:${FLAG_COLORS[mk.color] || mk.color}`, title: `${mk.name || "Marker"} at ${this.app.tc(mk.frame)}` });
+      m.addEventListener("pointerdown", (e) => { e.stopPropagation(); this.app.pause(); this.app.seek(mk.frame); });
+      ruler.append(m);
+    }
+    const fps = S.timeline.fps;
     for (const tr of tracks) {
-      this.heads.append(el("div", { class: "tl-head", style: `top:${tr.y}px;height:${tr.h}px` }, el("b", {}, `${tr.kind === "video" ? "V" : "A"}${tr.n}`),
-        el("span", {}, tr.kind === "video" ? `Video ${tr.n}` : `Audio ${tr.n}`)));
-      const row = el("div", { class: `tl-track ${tr.kind}`, style: `top:${tr.y}px;height:${tr.h}px`, "data-track": tr.n, "data-kind": tr.kind });
+      const key = `${tr.kind === "video" ? "V" : "A"}${tr.n}`;
+      const ts = this.app.trackState(key);
+      const vts = this.app.trackState(`V${tr.n}`);
+      this.heads.append(this._head(tr));
+      const row = el("div", { class: `tl-track ${tr.kind}${ts.lock ? " locked" : ""}${(tr.kind === "video" && ts.off) || (tr.kind === "audio" && this.app.isMuted(tr.n)) ? " off" : ""}`,
+        style: `top:${tr.y}px;height:${tr.h}px`, "data-track": tr.n, "data-kind": tr.kind });
       this.inner.append(row);
       for (const c of S.clips.filter((c) => c.track === tr.n)) {
         const m = this.app.media[c.media] || {};
         if (tr.kind === "audio" && !m.audio) continue;
         const sel = c.id === S.clipId;
-        const box = el("div", { class: `clip${tr.kind === "audio" ? " audio" : ""}${sel && tr.kind === "video" ? " sel" : ""}`,
-          style: `left:${this.x(c.start)}px;width:${Math.max(2, this.x(c.dur) - 1)}px`, "data-clip": c.id });
+        const w = Math.max(2, this.x(c.dur) - 1);
+        const box = el("div", { class: `clip${tr.kind === "audio" ? " audio" : ""}${sel ? " sel" : ""}`,
+          style: `left:${this.x(c.start)}px;width:${w}px`, "data-clip": c.id, title: `${m.name || "?"}\n${this.app.tc(c.start)} to ${this.app.tc(c.start + c.dur)}` });
+        const bar = el("div", { class: "cbar" });
+        if (c.flag) bar.append(el("i", { class: "cflag", style: `background:${c.flag}` }));
+        bar.append(el("span", { class: "cname" }, m.name || "?"));
+        box.append(bar);
         if (tr.kind === "video") {
           if (m.thumb_url) box.append(el("div", { class: "thumbs", style: `background-image:url(${m.thumb_url})` }));
-          box.append(el("span", { class: "cname" }, m.name || "?"));
-          if (this.interactive) box.append(el("div", { class: "trim l", "data-trim": "l" }), el("div", { class: "trim r", "data-trim": "r" }));
+          if (this.interactive && !vts.lock) box.append(el("div", { class: "trim l", "data-trim": "l" }), el("div", { class: "trim r", "data-trim": "r" }));
         } else {
-          box.append(el("span", { class: "cname" }, m.name || ""));
+          const wave = this.app.wave(c.media);
+          if (wave && wave.peaks.length && w > 4) box.append(this._wave(wave, c, Math.min(w, 4000), tr.h - BAR - 4, fps));
         }
         row.append(box);
       }
@@ -90,7 +134,28 @@ export class Timeline {
     }
     this.inner.append(this.playhead, this.bladeLine);
     this.root.classList.toggle("blade", this.tool === "blade");
+    this.root.classList.toggle("trim-mode", this.tool === "trim");
     this.updatePlayhead();
+  }
+
+  _wave(wave, c, w, h, fps) {
+    const cv = el("canvas", { class: "wave" });
+    const dpr = Math.min(2, devicePixelRatio || 1);
+    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+    cv.style.width = `${w}px`; cv.style.height = `${h}px`;
+    const ctx = cv.getContext("2d");
+    ctx.scale(dpr, dpr);
+    ctx.fillStyle = "rgba(170, 235, 190, 0.85)";
+    const a = (c.in / fps) * wave.rate, b = ((c.in + c.dur) / fps) * wave.rate;
+    const mid = h / 2;
+    for (let x = 0; x < w; x++) {
+      const i0 = Math.floor(a + ((b - a) * x) / w), i1 = Math.max(i0 + 1, Math.floor(a + ((b - a) * (x + 1)) / w));
+      let p = 0;
+      for (let i = i0; i < i1 && i < wave.peaks.length; i++) p = Math.max(p, wave.peaks[i]);
+      const v = (p / 255) * (h / 2 - 1);
+      ctx.fillRect(x, mid - v, 1, Math.max(1, v * 2));
+    }
+    return cv;
   }
 
   _drawRuler(rc, width) {
@@ -101,18 +166,19 @@ export class Timeline {
     rc.style.width = `${w}px`; rc.style.height = `${RULER}px`;
     const ctx = rc.getContext("2d");
     ctx.scale(dpr, dpr);
-    ctx.strokeStyle = "#55555c";
-    ctx.fillStyle = "#9a9aa2";
+    ctx.strokeStyle = "#5a5a60";
+    ctx.fillStyle = "#a2a2a8";
     ctx.font = "10px ui-monospace, Consolas, monospace";
     const fps = S.timeline.fps;
     let major = fps;
     for (const s of [1, 5, 10, Math.round(fps / 2), fps, 2 * fps, 5 * fps, 10 * fps, 30 * fps, 60 * fps, 300 * fps])
-      if (s * this.ppf >= 90) { major = s; break; }
-    const minor = Math.max(1, major / 5);
+      if (s * this.ppf >= 100) { major = s; break; }
+    const minor = Math.max(1, major / 10);
     for (let f = 0; this.x(f) < w; f += minor) {
       const X = Math.round(this.x(f)) + 0.5;
+      const k = Math.round(f / minor);
       const isMajor = Math.abs(f / major - Math.round(f / major)) < 1e-6;
-      ctx.beginPath(); ctx.moveTo(X, RULER); ctx.lineTo(X, isMajor ? 10 : 18); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(X, RULER); ctx.lineTo(X, isMajor ? 12 : k % 5 === 0 ? 21 : 25); ctx.stroke();
       if (isMajor) ctx.fillText(this.app.tc(f), X + 3, 10);
     }
   }
@@ -137,6 +203,7 @@ export class Timeline {
     this.body.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
       this.root.focus();
+      app.setActiveViewer("timeline");
       const r = this.body.getBoundingClientRect();
       const y = e.clientY - r.top;
       if (y < RULER) { this._scrub(e); return; }
@@ -144,12 +211,14 @@ export class Timeline {
       if (!box) { this._scrub(e); return; }
       const clip = app.clipById(box.dataset.clip);
       if (!clip) return;
+      if (app.trackLocked(clip.track)) { app.selectClip(clip.id, false); return; }
       if (this.tool === "blade") {
         app.splitAt(clip, this.frameAt(e.clientX));
         return;
       }
       app.selectClip(clip.id, false);
       if (box.classList.contains("audio")) return;
+      if (app.posLock) return;
       const trim = e.target.dataset.trim;
       this._drag(e, clip, trim);
     });
@@ -170,6 +239,9 @@ export class Timeline {
         { label: "Split at Playhead", key: "Ctrl+B", run: () => app.splitAt(clip, app.state.playhead) },
         { label: "Delete", key: "Backspace", run: () => app.deleteClip(clip, false) },
         { label: "Ripple Delete", key: "Shift+Delete", run: () => app.deleteClip(clip, true) },
+        "-",
+        ...Object.entries(FLAG_COLORS).slice(0, 6).map(([n, col]) => ({ label: `Flag ${n}`, swatch: col, checked: clip.flag === col, run: () => app.setFlag(clip, col) })),
+        { label: "Clear Flag", off: !clip.flag, run: () => app.setFlag(clip, null) },
         "-",
         { label: "Open in Color Page", run: () => { app.selectClip(clip.id, true); app.showPage("color"); } },
       ]);
@@ -207,7 +279,7 @@ export class Timeline {
   snapFrame(f, ignore) {
     if (!this.snap) return f;
     const S = this.app.state;
-    const pts = [0, S.playhead];
+    const pts = [0, S.playhead, ...(S.markers || []).map((m) => m.frame)];
     for (const c of S.clips) if (c !== ignore) pts.push(c.start, c.start + c.dur);
     const tol = 8 / this.ppf;
     let best = f, bd = tol;
@@ -221,6 +293,10 @@ export class Timeline {
     const orig = { start: clip.start, dur: clip.dur, in: clip.in, track: clip.track };
     const m = app.media[clip.media] || {};
     const maxFrames = m.kind === "still" ? Infinity : Math.floor((m.duration || 0) * app.state.timeline.fps);
+    // Trim Edit Mode: edges ripple the clips after them, the middle of a clip slips its source
+    const ripple = this.tool === "trim";
+    const after = ripple ? app.state.clips.filter((c) => c !== clip && c.start >= orig.start + orig.dur && !app.trackLocked(c.track)).map((c) => [c, c.start]) : [];
+    const shift = (d) => { for (const [c, s] of after) c.start = Math.max(0, s + d); };
     let moved = false;
     const tracks = this.tracks();
     const mv = (ev) => {
@@ -229,10 +305,15 @@ export class Timeline {
         const r = this.body.getBoundingClientRect();
         const y = ev.clientY - r.top;
         const tr = tracks.find((t) => t.kind === "video" && y >= t.y && y < t.y + t.h);
-        if (!tr || tr.n === orig.track) return;
+        if (!tr || tr.n === orig.track || ripple) return;
       }
       moved = true;
-      if (trim === "l") {
+      if (trim === "l" && ripple) {
+        // ripple the head: the clip keeps its place, its source in moves, everything after closes up
+        const k = Math.max(-orig.in, Math.min(orig.dur - 1, d));
+        clip.in = orig.in + k; clip.dur = orig.dur - k; clip.start = orig.start;
+        shift(-k);
+      } else if (trim === "l") {
         let s = this.snapFrame(orig.start + d, clip);
         s = Math.max(orig.start - orig.in, Math.min(orig.start + orig.dur - 1, s));
         const k = s - orig.start;
@@ -241,6 +322,10 @@ export class Timeline {
         let e2 = this.snapFrame(orig.start + orig.dur + d, clip);
         e2 = Math.max(orig.start + 1, Math.min(orig.start + (maxFrames - orig.in), e2));
         clip.dur = e2 - orig.start;
+        if (ripple) shift(clip.dur - orig.dur);
+      } else if (ripple) {
+        // slip: same place and length, another part of the source
+        clip.in = Math.max(0, Math.min(Number.isFinite(maxFrames) ? maxFrames - orig.dur : orig.in - d, orig.in - d));
       } else {
         let s = Math.max(0, orig.start + d);
         const se = this.snapFrame(s, clip), ee = this.snapFrame(s + orig.dur, clip) - orig.dur;
@@ -249,7 +334,7 @@ export class Timeline {
         const r = this.body.getBoundingClientRect();
         const y = ev.clientY - r.top;
         const tr = tracks.find((t) => t.kind === "video" && y >= t.y && y < t.y + t.h);
-        if (tr) clip.track = tr.n;
+        if (tr && !app.trackLocked(tr.n)) clip.track = tr.n;
       }
       app.timelineChanged(false);
     };
@@ -257,78 +342,11 @@ export class Timeline {
       window.removeEventListener("pointermove", mv);
       window.removeEventListener("pointerup", up);
       if (moved) {
-        if (!trim) app.clearUnder(clip);
+        if (!trim && !ripple) app.clearUnder(clip);
         app.timelineChanged(true);
       }
     };
     window.addEventListener("pointermove", mv);
     window.addEventListener("pointerup", up);
   }
-}
-
-// ---- the media pool ----
-
-export function drawPools(app) {
-  for (const root of $$("[data-pool]")) {
-    root.innerHTML = "";
-    const items = Object.values(app.media);
-    if (!items.length) root.append(el("div", { class: "empty" }, "No media yet. Import files or make test media."));
-    for (const m of items) {
-      const meta = m.state !== "ready" ? (m.state === "error" ? `error: ${m.error || ""}` : "making proxy")
-        : `${m.kind === "still" ? "still" : `${(m.duration || 0).toFixed(1)} s`}${m.width ? `, ${m.width}x${m.height}` : ""}`;
-      const it = el("div", { class: `mitem${app.state.poolSel === m.id ? " sel" : ""}`, draggable: m.state === "ready" ? "true" : "false", title: m.name },
-        m.thumb_url ? el("img", { src: m.thumb_url, draggable: "false" }) : el("div", { class: "noimg" }),
-        el("div", { style: "min-width:0" }, el("div", { class: "mname" }, m.name), el("div", { class: "mmeta" }, meta)));
-      it.addEventListener("click", () => { app.state.poolSel = m.id; drawPools(app); });
-      it.addEventListener("dblclick", () => app.placeMedia(m.id, 1, app.endFrame(), "append"));
-      it.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/x-media", m.id); e.dataTransfer.effectAllowed = "copy"; });
-      root.append(it);
-    }
-  }
-}
-
-// ---- the Inspector ----
-
-export function drawInspector(app) {
-  const root = $("#inspector");
-  root.innerHTML = "";
-  const S = app.state;
-  const c = app.currentClip();
-  const sec = (title, ...rows) => el("div", { class: "isec" }, el("h4", {}, title), ...rows);
-  if (c) {
-    const t = c.transform;
-    const f = (key, o) => scrub({ get: () => t[key], set: (v) => { t[key] = v; app.timelineChanged(false, true); },
-      commit: () => app.timelineChanged(true), ...o });
-    const flip = (key, label) => el("button", { class: t[key] ? "on" : "", onclick: (e) => { t[key] = !t[key]; e.target.classList.toggle("on", t[key]); app.timelineChanged(true); } }, label);
-    const m = app.media[c.media] || {};
-    root.append(
-      sec("Transform",
-        el("div", { class: "irow" }, el("label", {}, "Zoom"), f("zoom", { step: 0.005, min: 0.01, max: 100, digits: 3, def: 1 }), el("span")),
-        el("div", { class: "irow" }, el("label", {}, "Position"), f("pan", { step: 1, min: -16000, max: 16000, digits: 1, def: 0, title: "X" }), f("tilt", { step: 1, min: -16000, max: 16000, digits: 1, def: 0, title: "Y" })),
-        el("div", { class: "irow" }, el("label", {}, "Rotation Angle"), f("rotation", { step: 0.2, min: -360, max: 360, digits: 2, def: 0 }), el("span")),
-        el("div", { class: "irow" }, el("label", {}, "Flip"), flip("flipX", "Horizontal"), flip("flipY", "Vertical"))),
-      sec("Cropping",
-        el("div", { class: "irow" }, el("label", {}, "Crop Left"), f("cropLeft", { step: 1, min: 0, max: m.width || 8192, digits: 1, def: 0 }), el("span")),
-        el("div", { class: "irow" }, el("label", {}, "Crop Right"), f("cropRight", { step: 1, min: 0, max: m.width || 8192, digits: 1, def: 0 }), el("span")),
-        el("div", { class: "irow" }, el("label", {}, "Crop Top"), f("cropTop", { step: 1, min: 0, max: m.height || 8192, digits: 1, def: 0 }), el("span")),
-        el("div", { class: "irow" }, el("label", {}, "Crop Bottom"), f("cropBottom", { step: 1, min: 0, max: m.height || 8192, digits: 1, def: 0 }), el("span"))),
-      el("div", { style: "color:var(--faint);font-size:10.5px;margin-bottom:10px" }, "Alt+click a value to reset it."),
-    );
-  } else {
-    root.append(el("div", { class: "empty" }, "Select a clip to see its transform."));
-  }
-  const tl = S.timeline;
-  const res = el("select", {}, ...[["1920x1080", "1920 x 1080 HD"], ["1080x1920", "1080 x 1920 vertical"]].map(([v, l]) =>
-    el("option", { value: v, selected: `${tl.width}x${tl.height}` === v }, l)));
-  res.addEventListener("change", () => { const [w, h] = res.value.split("x").map(Number); app.setFormat(w, h); });
-  const fps = el("select", { disabled: S.clips.length > 0, title: S.clips.length ? "Set before the first clip, as in Resolve" : "" },
-    ...[23.976, 24, 25, 29.97, 30, 50, 59.94, 60].map((v) => el("option", { value: v, selected: tl.fps === v }, String(v))));
-  fps.addEventListener("change", () => { tl.fps = Number(fps.value); app.timelineChanged(true); });
-  const fit = el("select", {}, el("option", { value: "fit", selected: tl.fit === "fit" }, "Scale entire image to fit"),
-    el("option", { value: "fill", selected: tl.fit === "fill" }, "Scale full frame with crop"));
-  fit.addEventListener("change", () => { tl.fit = fit.value; app.timelineChanged(true); });
-  root.append(sec("Timeline Settings",
-    el("div", { class: "irow" }, el("label", {}, "Resolution"), res, el("span")),
-    el("div", { class: "irow" }, el("label", {}, "Frame rate"), fps, el("span")),
-    el("div", { class: "irow" }, el("label", {}, "Mismatched resolution"), fit, el("span"))));
 }

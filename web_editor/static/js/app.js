@@ -4,9 +4,12 @@ import * as G from "./grade.js";
 import { Viewer } from "./viewer.js";
 import { drawScope } from "./scopes.js";
 import { ColorPage } from "./color.js";
-import { Timeline, drawPools, drawInspector } from "./timeline.js";
+import { Timeline, FLAG_COLORS } from "./timeline.js";
+import { drawPools, drawInspector, drawIndex, drawMediaMeta, buildFx } from "./panels.js";
+import { Layout } from "./layout.js";
+import { SourceViewer } from "./source.js";
 import { fillIcons, icon } from "./icons.js";
-import { $, $$, el, toast, dialog, timecode } from "./ui.js";
+import { $, $$, el, toast, dialog, timecode, contextMenu, hideMenu, menuOpen } from "./ui.js";
 
 const API = (p) => p;          // every address is relative, so the editor works under any path prefix
 const HDR = { "X-Web-Editor": "1" };
@@ -51,6 +54,12 @@ class App {
     this.pending = [];          // render queue entries not sent yet
     this.jobs = [];
     this.lastScope = 0;
+    this.inspTab = "video";
+    this.posLock = false;
+    this.loop = false;
+    this.activeViewer = "timeline";
+    this.waves = {};
+    this.markerColor = "Blue";
     this.state = this.freshState();
     this.params = new URLSearchParams(location.search);
   }
@@ -62,6 +71,7 @@ class App {
       clips: [], playhead: 0, markIn: null, markOut: null, clipId: null, nodeIndex: 0, page: "edit",
       bypassAll: false, poolSel: null,
       deliver: { preset: "youtube-1080p", engine: "auto", range: "all", fileName: "" },
+      markers: [], gallery: [], tracks: {},
     };
   }
 
@@ -69,7 +79,10 @@ class App {
 
   async start() {
     fillIcons();
+    this.layout = new Layout({ onChange: () => this.panelsChanged(), onResize: (done) => this.panelsChanged(done) });
     this.viewer = new Viewer($("#viewer"));
+    this.source = new SourceViewer(this);
+    buildFx($("#fx-library"));
     this.color = new ColorPage(this);
     this.tl = new Timeline(this, $("#timeline"));
     this.dtl = new Timeline(this, $("#deliver-timeline"));
@@ -88,24 +101,49 @@ class App {
       this.pollJobs();
       setInterval(() => this.pollInfo(), 10000);
     }
-    new ResizeObserver(() => this.layoutViewer()).observe($("#pages"));
+    const ro = new ResizeObserver(() => this.layoutViewer());
+    for (const s of $$(".viewer-slot")) ro.observe(s);
+    const ro2 = new ResizeObserver(() => { clearTimeout(this.roT); this.roT = setTimeout(() => this.color.refresh(), 60); });
+    for (const s of ["#nodes", "#curves", "#primaries"]) ro2.observe($(s));
     if (selftest) return this.runSelftest(selftest);
     this.commit(true);
     requestAnimationFrame((t) => this.tick(t));
   }
 
   wire() {
-    $$("#pagebar button").forEach((b) => b.addEventListener("click", () => this.showPage(b.dataset.page)));
+    $$("#pagebar [data-page]").forEach((b) => b.addEventListener("click", () => this.showPage(b.dataset.page)));
     document.addEventListener("click", (e) => {
+      const g = e.target.closest("[data-goto]");
+      if (g) { this.showPage(g.dataset.goto); return; }
       const b = e.target.closest("[data-act]");
-      if (b) this.act(b.dataset.act);
+      if (b && !b.disabled) this.act(b.dataset.act, b);
     });
     $$("[data-tool]").forEach((b) => {
       b.innerHTML = icon(b.dataset.tool);
       b.addEventListener("click", () => this.setTool(b.dataset.tool));
     });
-    $("[data-act=split]").innerHTML = icon("split");
-    $("[data-act=snap]").innerHTML = icon("snap");
+    const icons = { split: "split", snap: "snap", dyntrim: "dyntrim", insert: "insert", overwrite: "overwrite", replace: "replace",
+      linked: "link", poslock: "poslock", "flag-menu": "flag", "marker-menu": "marker", "zoom-fit": "zoomfit", "zoom-detail": "zoomdetail", "zoom-out": "zoomout" };
+    for (const [a, ic] of Object.entries(icons)) for (const b of $$(`.tl-toolbar [data-act="${a}"]`)) b.innerHTML = icon(ic);
+    this.setTool("select");
+    // the menu bar: click opens, moving across while one is open switches
+    for (const b of $$("[data-menu]")) {
+      b.addEventListener("pointerdown", (e) => { e.preventDefault(); if (b.classList.contains("open")) hideMenu(); else this.openMenu(b); });
+      b.addEventListener("pointerenter", () => { if (menuOpen() && !b.classList.contains("open")) this.openMenu(b); });
+    }
+    $$("#insp-tabs [data-itab]").forEach((b) => b.addEventListener("click", () => { this.inspTab = b.dataset.itab; drawInspector(this); }));
+    $("#render-range").addEventListener("change", (e) => { this.state.deliver.range = e.target.value; this.drawDeliver(); this.scheduleSave(); });
+    for (const v of $$("[data-viewer]")) {
+      if (v.dataset.viewer !== "source") v.addEventListener("pointerdown", () => this.setActiveViewer("timeline"));
+      const sc = v.querySelector(".vscrub");
+      if (sc && v.dataset.viewer !== "source") sc.addEventListener("pointerdown", (e) => {
+        const at = (ev) => { const r = sc.getBoundingClientRect(); this.pause(); this.seek(Math.round(Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)) * this.endFrame())); };
+        at(e);
+        const up = () => { window.removeEventListener("pointermove", at); window.removeEventListener("pointerup", up); };
+        window.addEventListener("pointermove", at);
+        window.addEventListener("pointerup", up);
+      });
+    }
     $("#tl-zoom").addEventListener("input", (e) => this.tl.setZoom(Number(e.target.value)));
     $("#edit-name").addEventListener("change", (e) => { this.state.name = e.target.value.trim() || "Untitled edit"; this.commit(); });
     $("#edit-name").addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") e.target.blur(); });
@@ -128,28 +166,155 @@ class App {
   buildTransport() {
     for (const t of $$("[data-transport]")) {
       t.innerHTML = "";
-      const b = (ic, title, fn) => el("button", { title, html: icon(ic), onclick: fn });
+      const b = (ic, title, fn, cls = "") => el("button", { title, class: cls, html: icon(ic), onclick: fn });
+      const jog = el("div", { class: "jog", title: "Jog: drag to move frame by frame" });
+      this.source.wireJog(jog, (n) => this.step(n));
       t.append(
-        b("first", "Go to start (Home)", () => this.seek(0)),
-        b("prevf", "Previous frame (Left)", () => this.step(-1)),
-        b("rev", "Play reverse (J)", () => this.shuttle(-1)),
-        b("stop", "Stop (K)", () => this.pause()),
-        el("button", { title: "Play / Stop (Space)", class: "pp", html: icon("play"), onclick: () => this.togglePlay() }),
-        b("nextf", "Next frame (Right)", () => this.step(1)),
-        b("last", "Go to end (End)", () => this.seek(this.endFrame())),
-        el("span", { class: "speed" }, ""),
+        el("span", { class: "tgrp" }, jog),
+        el("span", { class: "tgrp mid" },
+          b("first", "Go to start (Home)", () => this.seek(0)),
+          b("prevf", "Previous frame (Left)", () => this.step(-1)),
+          b("rev", "Play reverse (J)", () => this.shuttle(-1)),
+          b("stop", "Stop (K)", () => this.pause()),
+          b("play", "Play / Stop (Space)", () => this.togglePlay(), "pp"),
+          b("nextf", "Next frame (Right)", () => this.step(1)),
+          b("last", "Go to end (End)", () => this.seek(this.endFrame())),
+          b("loop", "Loop (Ctrl+/)", () => this.toggleLoop(), `loop${this.loop ? " on" : ""}`),
+          el("span", { class: "speed" }, "")),
+        el("span", { class: "tgrp" },
+          b("markin", "Mark In (I)", () => { this.state.markIn = Math.round(this.state.playhead); this.marksChanged(); }),
+          b("markout", "Mark Out (O)", () => { this.state.markOut = Math.round(this.state.playhead); this.marksChanged(); })),
       );
     }
+  }
+
+  toggleLoop() {
+    this.loop = !this.loop;
+    $$("[data-transport] .loop").forEach((b) => b.classList.toggle("on", this.loop));
+    toast(this.loop ? "Loop on" : "Loop off", 900);
+  }
+
+  setActiveViewer(which) {
+    if (which === "source" && !(this.state.page === "edit" || this.state.page === "media")) which = "timeline";
+    this.activeViewer = which;
+    $$("[data-viewer]").forEach((v) => v.classList.toggle("active-viewer",
+      (which === "source") === (v.dataset.viewer === "source") && (this.state.page === "edit" || this.state.page === "media")));
+  }
+
+  panelsChanged(done = true) {
+    this.layoutViewer();
+    if (done) { this.color.refresh(); this.tl.render(); this.dtl.render(); }
+  }
+
+  // ---- the menu bar ----
+
+  openMenu(btn) {
+    $$("[data-menu]").forEach((b) => b.classList.toggle("open", b === btn));
+    const r = btn.getBoundingClientRect();
+    contextMenu(r.left, r.bottom + 1, this.menuItems(btn.dataset.menu), () => $$("[data-menu]").forEach((b) => b.classList.remove("open")));
+  }
+
+  menuItems(name) {
+    const S = this.state, L = this.layout;
+    const page = (p, k) => ({ label: `${p[0].toUpperCase()}${p.slice(1)} Page`, key: `Shift+${k}`, checked: S.page === p, run: () => this.showPage(p) });
+    const panel = (key, label) => ({ label, checked: L.shown(key), run: () => L.toggle(key) });
+    const c = this.currentClip();
+    switch (name) {
+      case "file": return [
+        { label: "New Edit", run: () => this.newEdit() }, { label: "Open Edit...", run: () => this.openDialog() },
+        { label: "Save Edit", key: "Ctrl+S", run: () => this.act("save") }, "-",
+        { label: "Import Media...", key: "Ctrl+I", run: () => this.act("import") }, { label: "Make Test Media", run: () => this.act("test-media") },
+        { label: "Import LUT...", run: () => this.act("lut-upload") }];
+      case "edit": return [
+        { label: "Undo", key: "Ctrl+Z", off: this.history.length < 2, run: () => this.undo() }, { label: "Redo", key: "Ctrl+Shift+Z", off: !this.future.length, run: () => this.undo(true) }, "-",
+        { label: "Delete", key: "Backspace", off: !c, run: () => this.deleteClip(c, false) }, { label: "Ripple Delete", key: "Shift+Delete", off: !c, run: () => this.deleteClip(c, true) }, "-",
+        { label: "Insert", key: "F9", run: () => this.editFromPool("insert") }, { label: "Overwrite", key: "F10", run: () => this.editFromPool("overwrite") },
+        { label: "Replace", key: "F11", run: () => this.replaceClip() }, { label: "Place on Top", key: "F12", run: () => this.editFromPool("overwrite", 2) },
+        { label: "Append at End of Timeline", key: "Shift+F12", run: () => this.editFromPool("append") }];
+      case "trim": return [
+        { label: "Selection Mode", key: "A", checked: this.tl.tool === "select", run: () => this.setTool("select") },
+        { label: "Trim Edit Mode", key: "T", checked: this.tl.tool === "trim", run: () => this.setTool("trim") },
+        { label: "Dynamic Trim Mode", key: "W", off: true, title: "Coming", run: () => {} },
+        { label: "Blade Edit Mode", key: "B", checked: this.tl.tool === "blade", run: () => this.setTool("blade") }, "-",
+        { label: "Split Clip", key: "Ctrl+B", run: () => this.splitAtPlayhead() }];
+      case "timeline": return [
+        { label: "Snapping", key: "N", checked: this.tl.snap, run: () => this.toggleSnap() },
+        { label: "Linked Selection", key: "Ctrl+Shift+L", checked: true, run: () => this.act("linked") },
+        { label: "Position Lock", checked: this.posLock, run: () => this.act("poslock") }, "-",
+        { label: "Zoom to Fit", key: "Shift+Z", run: () => this.zoomFit() }, { label: "Zoom In", key: "Ctrl+=", run: () => this.zoomBy(8) },
+        { label: "Zoom Out", key: "Ctrl+-", run: () => this.zoomBy(-8) }];
+      case "clip": return [
+        ...Object.entries(FLAG_COLORS).slice(0, 6).map(([n, col]) => ({ label: `Flag ${n}`, swatch: col, off: !c, checked: c && c.flag === col, run: () => this.setFlag(c, col) })),
+        { label: "Clear Flag", off: !c || !c.flag, run: () => this.setFlag(c, null) }, "-",
+        { label: "Open in Color Page", off: !c, run: () => { this.selectClip(c.id, true); this.showPage("color"); } }];
+      case "mark": return [
+        { label: "Mark In", key: "I", run: () => this.markKey("in") }, { label: "Mark Out", key: "O", run: () => this.markKey("out") },
+        { label: "Clear In and Out", key: "Alt+X", run: () => this.markKey("clear") }, "-",
+        { label: "Add Marker", key: "M", run: () => this.addMarker() }, { label: "Previous Marker", key: "Shift+Up", run: () => this.jumpMarker(-1) },
+        { label: "Next Marker", key: "Shift+Down", run: () => this.jumpMarker(1) }, { label: "Delete All Markers", off: !S.markers.length, run: () => { S.markers = []; this.marksChanged(); } }];
+      case "view": return [
+        panel("edit.pool", "Media Pool (Edit)"), panel("edit.inspector", "Inspector (Edit)"), panel("edit.index", "Edit Index"),
+        panel("edit.fx", "Effects"), "-", panel("color.gallery", "Gallery"), panel("color.luts", "LUTs"), panel("color.nodes", "Nodes"),
+        panel("color.clips", "Clips"), "-", { label: "Source / Timeline Viewer", key: "Q", run: () => this.setActiveViewer(this.activeViewer === "source" ? "timeline" : "source") }];
+      case "playback": return [
+        { label: "Play / Stop", key: "Space", run: () => this.togglePlay() }, { label: "Play Reverse", key: "J", run: () => this.shuttle(-1) },
+        { label: "Play Forward", key: "L", run: () => this.shuttle(1) }, { label: "Loop", key: "Ctrl+/", checked: this.loop, run: () => this.toggleLoop() }, "-",
+        { label: "Go to Start", key: "Home", run: () => this.seek(0) }, { label: "Go to End", key: "End", run: () => this.seek(this.endFrame()) },
+        { label: "Previous Edit", key: "Up", run: () => this.jumpEdit(-1) }, { label: "Next Edit", key: "Down", run: () => this.jumpEdit(1) }];
+      case "color": return [
+        { label: "Add Serial Node", key: "Alt+S", run: () => this.color.addNode(true) }, { label: "Add Serial Node Before", key: "Shift+S", run: () => this.color.addNode(false) },
+        { label: "Enable / Disable Current Node", key: "Ctrl+D", run: () => this.color.toggleNode() }, { label: "Reset Current Node", run: () => this.color.resetNode() }, "-",
+        { label: "Grab Still", key: "Ctrl+Alt+G", run: () => this.color.grabStill() }, { label: "Bypass All Grades", key: "Shift+D", checked: S.bypassAll, run: () => this.toggleBypass() },
+        { label: "Lightbox", run: () => { this.showPage("color"); this.color.toggleLightbox(); } }];
+      case "workspace": return [
+        page("media", 2), page("cut", 3), page("edit", 4), page("fusion", 5), page("color", 6), page("fairlight", 7), page("deliver", 8), "-",
+        { label: "Reset UI Layout", run: () => { this.layout.reset(); toast("Layout reset"); } }];
+      case "help": return [{ label: "Keyboard Shortcuts", run: () => this.shortcuts() }, { label: "About this editor", run: () => this.about() }];
+      default: return [];
+    }
+  }
+
+  shortcuts() {
+    const rows = [["Pages", ""], ["Shift+2 to Shift+8", "Media, Cut, Edit, Fusion, Color, Fairlight, Deliver"],
+      ["Playback", ""], ["Space", "Play / Stop"], ["J  K  L", "Shuttle reverse, stop, forward (again for faster)"], ["Left / Right", "One frame (Shift: one second)"],
+      ["Up / Down", "Previous / next edit"], ["Home / End", "Start / end"], ["Ctrl+/", "Loop"], ["Q", "Source or timeline viewer"],
+      ["Editing", ""], ["I  O  Alt+X", "Mark In, Mark Out, clear"], ["F9 F10 F11 F12", "Insert, Overwrite, Replace, Place on Top"], ["Shift+F12", "Append at end"],
+      ["A  T  B", "Selection, Trim, Blade mode"], ["Ctrl+B", "Split at playhead"], ["Backspace / Shift+Delete", "Delete / Ripple delete"],
+      ["N", "Snapping"], ["M", "Add marker"], ["Shift+Up / Down", "Previous / next marker"], ["Shift+Z  Ctrl+=  Ctrl+-", "Zoom to fit, in, out"],
+      ["Ctrl+Z  Ctrl+Shift+Z", "Undo, Redo"], ["Ctrl+S", "Save"],
+      ["Color", ""], ["Alt+S  Shift+S", "Add serial node after / before"], ["Ctrl+D", "Enable / disable node"], ["Shift+D", "Bypass all grades"], ["Ctrl+Alt+G", "Grab still"]];
+    dialog("Keyboard shortcuts", (box) => {
+      const t = el("table", { class: "keys" });
+      for (const [k, v] of rows) t.append(v ? el("tr", {}, el("td", {}, k), el("td", {}, v)) : el("tr", {}, el("th", { colspan: 2 }, k)));
+      box.append(t);
+    });
+  }
+
+  about() {
+    dialog("About this editor", (box) => box.append(el("p", { style: "max-width:420px;color:var(--dim);margin:0" },
+      "A browser editor laid out the way DaVinci Resolve users expect. It edits and grades in the browser and hands renders to DaVinci Resolve Studio on the connector computer (ffmpeg when Resolve cannot take the job). The icons and styling are this project's own.")));
+  }
+
+  settingsMenu(btn) {
+    const r = btn.getBoundingClientRect();
+    contextMenu(r.left - 160, r.top - 90, [{ label: "Keyboard Shortcuts", run: () => this.shortcuts() },
+      { label: "Reset UI Layout", run: () => { this.layout.reset(); toast("Layout reset"); } }, { label: "About this editor", run: () => this.about() }]);
   }
 
   // ---------- pages ----------
 
   showPage(name) {
     this.state.page = name;
-    $$("#pagebar button").forEach((b) => b.classList.toggle("on", b.dataset.page === name));
+    $("#app").dataset.page = name;
+    $$("#pagebar [data-page]").forEach((b) => b.classList.toggle("on", b.dataset.page === name));
     $$(".page").forEach((p) => p.classList.toggle("on", p.dataset.page === name));
-    const slot = $(`.page[data-page=${name}] .viewer-slot`);
+    const slot = $(`.page[data-page=${name}] [data-viewer]:not([data-viewer=source]) .viewer-slot`);
     if (slot) slot.append($("#viewer"));
+    const sslot = $(`.page[data-page=${name}] [data-source-slot]`);
+    if (sslot) sslot.append($("#source-viewer"));
+    if (name !== "color") $("#lightbox").classList.add("hidden");
+    this.setActiveViewer(this.activeViewer);
+    this.layout.apply();
     if (name === "color" && !this.currentClip()) {
       const c = this.clipAt(this.state.playhead) || this.orderedClips()[0];
       if (c) this.selectClip(c.id, false);
@@ -171,8 +336,13 @@ class App {
 
   refreshAll() {
     $("#edit-name").value = this.state.name;
+    $("[data-proj-name]").textContent = this.state.name;
+    $$("[data-tl-name]").forEach((e) => { e.textContent = `${this.state.name}`; });
+    $$("[data-tl-dur]").forEach((e) => { e.textContent = this.tc(this.endFrame()).replace(/^01/, "00"); });
     drawPools(this);
+    drawMediaMeta(this);
     drawInspector(this);
+    drawIndex(this);
     this.tl.render();
     this.dtl.render();
     this.color.refresh();
@@ -276,6 +446,20 @@ class App {
     return e;
   }
 
+  // audio peaks for timeline waveforms, fetched once per media
+  wave(mid) {
+    if (mid in this.waves) return this.waves[mid];
+    const m = this.media[mid];
+    if (!m || !m.wave_url || m.state !== "ready") return null;
+    this.waves[mid] = null;
+    fetch(API(m.wave_url)).then((r) => r.json()).then((j) => {
+      this.waves[mid] = { rate: j.rate || 50, peaks: j.peaks || [] };
+      this.tl.render();
+      this.dtl.render();
+    }).catch(() => { this.waves[mid] = { rate: 50, peaks: [] }; });
+    return null;
+  }
+
   // ---------- the edit ----------
 
   clipById(id) { return this.state.clips.find((c) => c.id === id); }
@@ -342,7 +526,7 @@ class App {
     this.clearRange(clip.track, clip.start, clip.start + clip.dur, clip);
   }
 
-  placeMedia(mediaId, track, frame, mode) {
+  placeMedia(mediaId, track, frame, mode, range = null) {
     const m = this.media[mediaId];
     if (!m || m.state !== "ready") { toast("That media is not ready yet"); return; }
     if (m.kind === "audio") { toast("Audio-only media is not supported on the timeline yet"); return; }
@@ -351,7 +535,10 @@ class App {
       const near = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60].reduce((a, b) => (Math.abs(b - m.fps) < Math.abs(a - m.fps) ? b : a));
       this.state.timeline.fps = near;
     }
-    const dur = this.mediaFrames(m);
+    const fpsT = this.state.timeline.fps;
+    const inF = range ? Math.round(range[0] * fpsT) : 0;
+    const dur = range ? Math.max(1, Math.round((range[1] - range[0]) * fpsT)) : this.mediaFrames(m);
+    if (this.trackLocked(track)) { toast(`V${track} is locked`); return; }
     let start = frame;
     if (mode === "append") start = this.state.clips.filter((c) => c.track === track).reduce((a, c) => Math.max(a, c.start + c.dur), 0);
     if (mode === "insert") {
@@ -360,7 +547,7 @@ class App {
     } else {
       this.clearRange(track, start, start + dur);
     }
-    const c = this.newClip(mediaId, track, start, dur);
+    const c = this.newClip(mediaId, track, start, dur, inF);
     this.state.clips.push(c);
     this.state.clipId = c.id;
     this.state.nodeIndex = 0;
@@ -379,14 +566,16 @@ class App {
   splitAtPlayhead() {
     const f = Math.round(this.state.playhead);
     const sel = this.currentClip();
-    const targets = sel && f > sel.start && f < sel.start + sel.dur ? [sel]
-      : this.state.clips.filter((c) => f > c.start && f < c.start + c.dur);
+    // the selected clip, else every clip under the playhead on an auto selected, unlocked track
+    const targets = sel && f > sel.start && f < sel.start + sel.dur && !this.trackLocked(sel.track) ? [sel]
+      : this.state.clips.filter((c) => f > c.start && f < c.start + c.dur && !this.trackLocked(c.track) && this.trackState(`V${c.track}`).as !== false);
     for (const c of targets) this.splitAt(c, f, true);
     this.timelineChanged(true);
   }
 
   deleteClip(clip, ripple) {
     if (!clip) return;
+    if (this.trackLocked(clip.track)) { toast(`V${clip.track} is locked`); return; }
     this.state.clips = this.state.clips.filter((c) => c !== clip);
     if (ripple) for (const c of this.state.clips) if (c.start >= clip.start + clip.dur) c.start -= clip.dur;
     if (this.state.clipId === clip.id) this.state.clipId = null;
@@ -406,6 +595,104 @@ class App {
     this.tl.render();
   }
 
+  // ---------- tracks, markers, flags ----------
+
+  trackState(key) {
+    const T = this.state.tracks || (this.state.tracks = {});
+    return T[key] || { lock: false, off: false, as: true, mute: false, solo: false };
+  }
+
+  toggleTrack(key, prop) {
+    const T = this.state.tracks || (this.state.tracks = {});
+    const t = { ...this.trackState(key) };
+    t[prop] = prop === "as" ? t.as === false : !t[prop];
+    T[key] = t;
+    this.tl.render();
+    this.dtl.render();
+    this.syncElements(this.playing);
+    this.draw();
+    this.drawScopes();
+    this.commit();
+  }
+
+  trackLocked(n) { return this.trackState(`V${n}`).lock || this.trackState(`A${n}`).lock; }
+  trackOff(n) { return !!this.trackState(`V${n}`).off; }
+  isMuted(n) {
+    const T = this.state.tracks || {};
+    const solo = Object.entries(T).some(([k, v]) => k[0] === "A" && v.solo);
+    const t = this.trackState(`A${n}`);
+    return t.mute || (solo && !t.solo);
+  }
+
+  addMarker() {
+    const f = Math.round(this.state.playhead);
+    const M = this.state.markers;
+    if (M.some((m) => m.frame === f)) { toast("There is a marker here already"); return; }
+    M.push({ frame: f, color: this.markerColor, name: `Marker ${M.length + 1}` });
+    M.sort((a, b) => a.frame - b.frame);
+    this.marksChanged();
+  }
+
+  jumpMarker(dir) {
+    this.pause();
+    const p = Math.round(this.state.playhead);
+    const fr = this.state.markers.map((m) => m.frame);
+    const next = dir > 0 ? fr.find((x) => x > p) : [...fr].reverse().find((x) => x < p);
+    if (next != null) this.seek(next);
+  }
+
+  setFlag(clip, color) {
+    if (!clip) { toast("Select a clip first"); return; }
+    clip.flag = color;
+    this.timelineChanged(true);
+  }
+
+  zoomBy(d) {
+    const z = $("#tl-zoom");
+    z.value = Math.max(0, Math.min(100, Number(z.value) + d));
+    this.tl.setZoom(Number(z.value));
+  }
+
+  zoomFit() {
+    const w = this.tl.body.clientWidth - 40;
+    const z = $("#tl-zoom");
+    z.value = this.tl.zoomValueFor(w / Math.max(30, this.endFrame()));
+    this.tl.setZoom(Number(z.value));
+    this.tl.body.scrollLeft = 0;
+  }
+
+  markKey(which) {
+    const S = this.state;
+    if (this.activeViewer === "source" && (S.page === "edit" || S.page === "media")) {
+      if (which === "clear") this.source.clearMarks(); else this.source.mark(which);
+      return;
+    }
+    if (which === "in") S.markIn = Math.round(S.playhead);
+    else if (which === "out") S.markOut = Math.round(S.playhead);
+    else S.markIn = S.markOut = null;
+    this.marksChanged();
+  }
+
+  // the source viewer's clip replaces the clip under the playhead, keeping its place and length
+  replaceClip() {
+    const id = this.source.mediaId || this.state.poolSel;
+    const m = this.media[id];
+    if (!m || m.state !== "ready") { toast("Open a clip in the source viewer first"); return; }
+    const f = Math.floor(this.state.playhead);
+    const c = this.state.clips.filter((x) => f >= x.start && f < x.start + x.dur && !this.trackLocked(x.track) && this.trackState(`V${x.track}`).as !== false)
+      .sort((a, b) => b.track - a.track)[0];
+    if (!c) { toast("No clip under the playhead"); return; }
+    const fps = this.state.timeline.fps;
+    const r = this.source.range(id);
+    const inF = r ? Math.round(r[0] * fps) : 0;
+    const max = m.kind === "still" ? Infinity : Math.floor((m.duration || 0) * fps) - inF;
+    c.media = id;
+    c.in = inF;
+    c.dur = Math.max(1, Math.min(c.dur, max));
+    c.ver = (c.ver || 0) + 1;
+    this.timelineChanged(true);
+  }
+
   // ---------- changes, undo, saving ----------
 
   timelineChanged(commit, light = false) {
@@ -414,6 +701,8 @@ class App {
     this.dtl.render();
     if (commit) {
       drawInspector(this);
+      drawIndex(this);
+      $$("[data-tl-dur]").forEach((e) => { e.textContent = this.tc(this.endFrame()).replace(/^01/, "00"); });
       this.color.refresh();
       this.drawDeliver();
       this.commit();
@@ -435,9 +724,9 @@ class App {
     const S = this.state;
     return {
       version: 1, editId: S.editId, name: S.name, timeline: S.timeline, markIn: S.markIn, markOut: S.markOut,
-      deliver: S.deliver,
+      deliver: S.deliver, markers: S.markers, gallery: S.gallery, tracks: S.tracks,
       clips: S.clips.map((c) => ({ id: c.id, media: c.media, track: c.track, start: c.start, in: c.in, dur: c.dur,
-        transform: c.transform, grade: G.gradeToJSON(c.grade) })),
+        transform: c.transform, grade: G.gradeToJSON(c.grade), ...(c.flag ? { flag: c.flag } : {}) })),
     };
   }
 
@@ -451,6 +740,9 @@ class App {
     S.timeline = { ...S.timeline, ...(j.timeline || {}) };
     S.markIn = j.markIn ?? null; S.markOut = j.markOut ?? null;
     S.deliver = { ...S.deliver, ...(j.deliver || {}) };
+    S.markers = Array.isArray(j.markers) ? j.markers : [];
+    S.gallery = Array.isArray(j.gallery) ? j.gallery : [];
+    S.tracks = j.tracks && typeof j.tracks === "object" ? j.tracks : {};
     S.clips = (j.clips || []).map((c) => ({ ...c, transform: { ...DEFAULT_TRANSFORM(), ...c.transform },
       grade: G.gradeFromJSON(c.grade, this.lutCache), ver: 1 }));
     if (S.clipId && !this.clipById(S.clipId)) S.clipId = null;
@@ -483,7 +775,7 @@ class App {
   }
 
   scheduleSave() {
-    $("#save-state").textContent = "edited";
+    $("#save-state").textContent = "Edited";
     clearTimeout(this.saveT);
     this.saveT = setTimeout(() => this.save(), 1500);
   }
@@ -493,9 +785,9 @@ class App {
     try {
       await post(`api/edits/${this.state.editId}`, this.serialize());
       localStorage.setItem("webEditor.lastEdit", this.state.editId);
-      $("#save-state").textContent = "saved";
+      $("#save-state").textContent = "Saved";
     } catch (e) {
-      $("#save-state").textContent = "not saved";
+      $("#save-state").textContent = "Not saved";
       toast(`Save: ${e.message}`);
     }
   }
@@ -604,14 +896,27 @@ class App {
   }
 
   updateTc() {
-    for (const t of $$("[data-tc]")) t.textContent = this.tc(this.state.playhead);
+    const S = this.state;
+    for (const t of $$("[data-tc]")) t.textContent = this.tc(S.playhead);
     this.tl.updatePlayhead();
     this.dtl.updatePlayhead();
+    if (this.color) this.color.updatePlayhead();
+    const end = Math.max(1, this.endFrame());
+    for (const sc of $$(".vscrub:not([data-vscrub=source])")) {
+      sc.querySelector(".vph").style.left = `${(S.playhead / end) * 100}%`;
+      const band = sc.querySelector(".vin");
+      if (S.markIn != null || S.markOut != null) {
+        const a = S.markIn ?? 0, b = S.markOut ?? end;
+        band.style.display = "block";
+        band.style.left = `${(a / end) * 100}%`;
+        band.style.width = `${(Math.max(0, b - a) / end) * 100}%`;
+      } else band.style.display = "none";
+    }
   }
 
   layersAt(frame) {
     const fps = this.state.timeline.fps;
-    return this.state.clips.filter((c) => frame >= c.start && frame < c.start + c.dur).sort((a, b) => a.track - b.track)
+    return this.state.clips.filter((c) => frame >= c.start && frame < c.start + c.dur && !this.trackOff(c.track)).sort((a, b) => a.track - b.track)
       .map((c) => {
         const m = this.media[c.media];
         const e = this.element(c);
@@ -634,7 +939,7 @@ class App {
       const want = Math.min(L.srcTime, (v.duration || 1e9) - 0.001);
       if (realtime) {
         v.playbackRate = this.speed;
-        v.muted = this.speed !== 1;
+        v.muted = this.speed !== 1 || this.isMuted(L.clip.track);
         if (Math.abs(v.currentTime - want) > 0.25) v.currentTime = want;
         if (v.paused) v.play().catch(() => {});
       } else {
@@ -663,7 +968,12 @@ class App {
         }
       }
       const end = this.state.markOut != null && this.state.playhead < this.state.markOut ? this.state.markOut : this.endFrame();
-      if (next >= end || next < 0) {
+      if (this.loop && this.speed > 0 && next >= end) {
+        this.state.playhead = this.state.markIn != null && this.state.markIn < end ? this.state.markIn : 0;
+        this.syncElements(true);
+        this.updateTc();
+        this.draw();
+      } else if (next >= end || next < 0) {
         this.state.playhead = Math.max(0, Math.min(end - 1, next));
         this.pause();
       } else {
@@ -734,23 +1044,34 @@ class App {
     const k = e.key;
     const ctrl = e.ctrlKey || e.metaKey;
     const S = this.state;
-    const pages = { "@": "media", "2": "media", "3": "cut", "#": "cut", "4": "edit", "$": "edit", "5": "fusion", "%": "fusion",
-      "6": "color", "^": "color", "7": "fairlight", "&": "fairlight", "8": "deliver", "*": "deliver" };
+    const pages = { "2": "media", "3": "cut", "4": "edit", "5": "fusion", "6": "color", "7": "fairlight", "8": "deliver" };
     const code = e.code;
+    const src = this.activeViewer === "source" && (S.page === "edit" || S.page === "media") && this.source.mediaId;
     let done = true;
-    if (e.shiftKey && !ctrl && !e.altKey && /^Digit[2-8]$/.test(code)) this.showPage(pages[code.slice(5)]);
-    else if (k === " ") this.togglePlay();
-    else if (k === "j" || k === "J") this.shuttle(-1);
-    else if (k === "k" || k === "K") { this.kHeld = true; this.pause(); }
-    else if (k === "l" || k === "L") this.shuttle(1);
-    else if (k === "ArrowLeft") this.step(e.shiftKey ? -Math.round(S.timeline.fps) : -1);
-    else if (k === "ArrowRight") this.step(e.shiftKey ? Math.round(S.timeline.fps) : 1);
+    if (k === "Escape") { hideMenu(); this.color.toggleLightbox(false); }
+    else if (e.shiftKey && !ctrl && !e.altKey && /^Digit[2-8]$/.test(code)) this.showPage(pages[code.slice(5)]);
+    else if (ctrl && e.altKey && code === "KeyG") this.color.grabStill();
+    else if (k === " ") src ? this.source.toggle() : this.togglePlay();
+    else if ((k === "j" || k === "J") && !ctrl) src ? this.source.shuttle(-1) : this.shuttle(-1);
+    else if ((k === "k" || k === "K") && !ctrl) { this.kHeld = true; src ? this.source.pause() : this.pause(); }
+    else if ((k === "l" || k === "L") && !ctrl && !e.shiftKey) src ? this.source.shuttle(1) : this.shuttle(1);
+    else if (ctrl && e.shiftKey && code === "KeyL") this.act("linked");
+    else if (k === "ArrowLeft") src ? this.source.step(e.shiftKey ? -Math.round(this.source.fps()) : -1) : this.step(e.shiftKey ? -Math.round(S.timeline.fps) : -1);
+    else if (k === "ArrowRight") src ? this.source.step(e.shiftKey ? Math.round(this.source.fps()) : 1) : this.step(e.shiftKey ? Math.round(S.timeline.fps) : 1);
+    else if ((k === "ArrowUp" || k === "ArrowDown") && e.shiftKey) this.jumpMarker(k === "ArrowUp" ? -1 : 1);
     else if (k === "ArrowUp" || k === "ArrowDown") this.jumpEdit(k === "ArrowUp" ? -1 : 1);
-    else if (k === "Home") { this.pause(); this.seek(0); }
-    else if (k === "End") { this.pause(); this.seek(this.endFrame()); }
-    else if ((k === "i" || k === "I") && !ctrl && !e.altKey) { S.markIn = Math.round(S.playhead); this.marksChanged(); }
-    else if ((k === "o" || k === "O") && !ctrl && !e.altKey) { S.markOut = Math.round(S.playhead); this.marksChanged(); }
-    else if (e.altKey && (k === "x" || k === "X" || code === "KeyX")) { S.markIn = S.markOut = null; this.marksChanged(); }
+    else if (k === "Home") { if (src) this.source.seek(0); else { this.pause(); this.seek(0); } }
+    else if (k === "End") { if (src) this.source.seek(this.source.duration()); else { this.pause(); this.seek(this.endFrame()); } }
+    else if ((k === "i" || k === "I") && !ctrl && !e.altKey) this.markKey("in");
+    else if ((k === "o" || k === "O") && !ctrl && !e.altKey) this.markKey("out");
+    else if (e.altKey && (k === "x" || k === "X" || code === "KeyX")) this.markKey("clear");
+    else if ((k === "q" || k === "Q") && !ctrl) this.setActiveViewer(this.activeViewer === "source" ? "timeline" : "source");
+    else if ((k === "m" || k === "M") && !ctrl && !e.altKey) this.addMarker();
+    else if ((k === "z" || k === "Z") && e.shiftKey && !ctrl) this.zoomFit();
+    else if (ctrl && (k === "=" || k === "+")) this.zoomBy(8);
+    else if (ctrl && (k === "-" || k === "_")) this.zoomBy(-8);
+    else if (ctrl && (k === "/" || code === "Slash")) this.toggleLoop();
+    else if (ctrl && (k === "i" || k === "I")) this.act("import");
     else if (ctrl && (k === "z" || k === "Z")) this.undo(e.shiftKey);
     else if (ctrl && (k === "y" || k === "Y")) this.undo(true);
     else if (ctrl && (k === "s" || k === "S")) { this.save(); toast("Saved", 900); }
@@ -761,6 +1082,8 @@ class App {
     else if (e.shiftKey && (k === "S" || k === "s") && !ctrl && !e.altKey) this.color.addNode(false);
     else if ((k === "b" || k === "B") && !ctrl) this.setTool("blade");
     else if ((k === "a" || k === "A") && !ctrl) this.setTool("select");
+    else if ((k === "t" || k === "T") && !ctrl) this.setTool("trim");
+    else if ((k === "w" || k === "W") && !ctrl) this.act("dyntrim");
     else if ((k === "n" || k === "N") && !ctrl) this.toggleSnap();
     else if (k === "Delete" || k === "Backspace") {
       if (S.page === "color" && this.currentClip()) this.color.deleteNode();
@@ -768,6 +1091,7 @@ class App {
     }
     else if (k === "F9") this.editFromPool("insert");
     else if (k === "F10") this.editFromPool("overwrite");
+    else if (k === "F11") this.replaceClip();
     else if (k === "F12" && e.shiftKey) this.editFromPool("append");
     else if (k === "F12") this.editFromPool("overwrite", 2);
     else done = false;
@@ -784,16 +1108,18 @@ class App {
 
   jumpEdit(dir) {
     this.pause();
-    const pts = [...new Set(this.state.clips.flatMap((c) => [c.start, c.start + c.dur]).concat([0]))].sort((a, b) => a - b);
+    const on = this.state.clips.filter((c) => this.trackState(`V${c.track}`).as !== false);
+    const pts = [...new Set(on.flatMap((c) => [c.start, c.start + c.dur]).concat([0]))].sort((a, b) => a - b);
     const p = Math.round(this.state.playhead);
     const next = dir > 0 ? pts.find((x) => x > p) : [...pts].reverse().find((x) => x < p);
     if (next != null) this.seek(Math.min(next, Math.max(0, this.endFrame() - 1)));
   }
 
   editFromPool(mode, track = 1) {
-    const id = this.state.poolSel || Object.keys(this.media)[0];
+    // the clip in the source viewer (with its In and Out), else the one selected in the Media Pool
+    const id = this.source.mediaId || this.state.poolSel || Object.keys(this.media)[0];
     if (!id) { toast("Select a clip in the Media Pool first"); return; }
-    this.placeMedia(id, track, Math.round(this.state.playhead), mode);
+    this.placeMedia(id, track, Math.round(this.state.playhead), mode, this.source.range(id));
   }
 
   toggleBypass() {
@@ -810,8 +1136,37 @@ class App {
 
   // ---------- buttons ----------
 
-  act(name) {
+  act(name, btn) {
     switch (name) {
+      case "replace": this.replaceClip(); break;
+      case "dyntrim": toast("Dynamic Trim Mode is coming in a later version. Trim Edit Mode (T) ripples edges and slips clips."); break;
+      case "linked": toast("Linked selection: clip audio always moves with its video in this version"); break;
+      case "poslock":
+        this.posLock = !this.posLock;
+        $$("[data-act=poslock]").forEach((b) => b.classList.toggle("on", this.posLock));
+        toast(this.posLock ? "Position lock on: clips cannot be moved or trimmed" : "Position lock off", 1500);
+        break;
+      case "flag-menu": {
+        const c = this.currentClip();
+        const r = btn.getBoundingClientRect();
+        contextMenu(r.left, r.bottom + 2, [...Object.entries(FLAG_COLORS).map(([n, col]) => ({ label: n, swatch: col, off: !c, checked: c && c.flag === col, run: () => this.setFlag(c, col) })),
+          "-", { label: "Clear Flag", off: !c || !c.flag, run: () => this.setFlag(c, null) }]);
+        break;
+      }
+      case "marker-menu": {
+        const r = btn.getBoundingClientRect();
+        contextMenu(r.left, r.bottom + 2, [{ label: "Add Marker", key: "M", run: () => this.addMarker() }, "-",
+          ...Object.entries(FLAG_COLORS).slice(0, 8).map(([n, col]) => ({ label: `${n} markers`, swatch: col, checked: this.markerColor === n, run: () => { this.markerColor = n; } })),
+          "-", { label: "Previous Marker", key: "Shift+Up", run: () => this.jumpMarker(-1) }, { label: "Next Marker", key: "Shift+Down", run: () => this.jumpMarker(1) },
+          { label: "Delete All Markers", off: !this.state.markers.length, run: () => { this.state.markers = []; this.marksChanged(); } }]);
+        break;
+      }
+      case "zoom-fit": this.zoomFit(); break;
+      case "zoom-detail": this.zoomBy(10); break;
+      case "zoom-out": this.zoomBy(-10); break;
+      case "grab-still": this.color.grabStill(); break;
+      case "lightbox": this.color.toggleLightbox(); break;
+      case "settings": this.settingsMenu(btn); break;
       case "import": $("#file-media").click(); break;
       case "test-media":
         post("api/media/test", {}).then(() => { toast("Making test media on the server"); this.refreshMedia(); }).catch((e) => toast(e.message));
@@ -845,13 +1200,15 @@ class App {
     const root = $("#render-settings");
     if (!root) return;
     const D = this.state.deliver;
+    const S = this.state;
     root.innerHTML = "";
+    const P = this.presets || { "youtube-1080p": { label: "YouTube 1080p", width: 1920, height: 1080, kbps: 16000 },
+      "shorts-1080x1920": { label: "Vertical 1080 x 1920 (Shorts)", width: 1080, height: 1920, kbps: 16000 } };
+    // the preset row along the top, as in Resolve; presets not in this version are shown dimmed
     const presets = el("div", { class: "presets" });
-    const P = this.presets || { "youtube-1080p": { label: "YouTube 1080p", width: 1920, height: 1080 },
-      "shorts-1080x1920": { label: "Vertical 1080 x 1920 (Shorts)", width: 1080, height: 1920 } };
     for (const [key, p] of Object.entries(P)) {
-      const tile = el("div", { class: `preset${D.preset === key ? " on" : ""}`, html: icon(p.height > p.width ? "vertical" : "youtube") },
-        el("span", {}, p.label), el("small", {}, `${p.width} x ${p.height}, H.264`));
+      const tile = el("div", { class: `preset${D.preset === key ? " on" : ""}`, title: `${p.label}: ${p.width} x ${p.height}, H.264`,
+        html: icon(p.height > p.width ? "vertical" : "youtube") }, el("span", {}, p.height > p.width ? "Vertical" : "YouTube"));
       tile.addEventListener("click", () => {
         D.preset = key;
         if (this.state.timeline.width !== p.width || this.state.timeline.height !== p.height) {
@@ -864,26 +1221,45 @@ class App {
       });
       presets.append(tile);
     }
-    const name = el("input", { value: D.fileName || this.state.name, spellcheck: "false" });
+    for (const [n, ic] of [["Custom", "custom"], ["H.264 Master", "render"], ["ProRes", "render"]])
+      presets.append(el("div", { class: "preset soon", title: `${n}: coming in a later version`, html: icon(ic) }, el("span", {}, n)));
+    const p = P[D.preset] || Object.values(P)[0];
+    const name = el("input", { value: D.fileName || S.name, spellcheck: "false" });
     name.addEventListener("change", () => { D.fileName = name.value; this.scheduleSave(); });
     name.addEventListener("keydown", (e) => e.stopPropagation());
     const eng = el("select", {}, ...[["auto", "DaVinci Resolve, else ffmpeg"], ["resolve", "DaVinci Resolve only"], ["ffmpeg", "ffmpeg (same LUTs)"]].map(([v, l]) =>
       el("option", { value: v, selected: D.engine === v }, l)));
     eng.addEventListener("change", () => { D.engine = eng.value; this.scheduleSave(); });
-    const range = el("div", { class: "opts" });
-    for (const [v, l] of [["all", "Entire Timeline"], ["inout", "In/Out Range"]]) {
-      const r = el("input", { type: "radio", name: "range", value: v, checked: D.range === v });
-      r.addEventListener("change", () => { D.range = v; this.scheduleSave(); });
-      range.append(el("label", {}, r, ` ${l}`));
+    const fixed = (v) => el("select", { disabled: true, title: "Set by the preset" }, el("option", {}, v));
+    const field = (label, ctl) => el("div", { class: "field" }, el("label", {}, label), ctl);
+    const tab = this.deliverTab || "video";
+    const tabs = el("div", { class: "rs-tabs" }, ...[["video", "Video"], ["audio", "Audio"], ["file", "File"]].map(([k, l]) =>
+      el("button", { class: tab === k ? "on" : "", onclick: () => { this.deliverTab = k; this.drawDeliver(); } }, l)));
+    const body = el("div", { class: "rs-body" });
+    if (tab === "video") {
+      body.append(el("label", { class: "rs-check" }, el("input", { type: "checkbox", checked: true, disabled: true }), "Export Video"),
+        field("Format", fixed("MP4")), field("Codec", fixed("H.264")), field("Render with", eng),
+        field("Resolution", fixed(`${p.width} x ${p.height}`)), field("Frame rate", fixed(String(S.timeline.fps))),
+        field("Quality", fixed(`Restrict to ${Math.round((p.kbps || 16000) / 1000)} Mb/s`)));
+    } else if (tab === "audio") {
+      body.append(el("label", { class: "rs-check" }, el("input", { type: "checkbox", checked: true, disabled: true }), "Export Audio"),
+        field("Codec", fixed("AAC")), field("Bit rate", fixed("320 kb/s")), el("div", { class: "rs-note" }, "Clip audio renders as it plays; track mute and solo are for playback in this version."));
+    } else {
+      body.append(field("File name", el("div", { class: "ro" }, `${D.fileName || S.name}.mp4`)),
+        el("div", { class: "rs-note" }, "Each render gets its own folder on the connector, so a name can be reused."));
     }
-    const S = this.state;
+    const range = D.range === "inout" && (S.markIn != null || S.markOut != null) ? `${this.tc(S.markIn ?? 0)} to ${this.tc(S.markOut ?? this.endFrame())}` : "Entire Timeline";
+    $("#render-range").value = D.range;
     root.append(presets,
-      el("div", { class: "field" }, el("label", {}, "File name"), name),
-      el("div", { class: "field" }, el("label", {}, "Render with"), eng),
-      el("div", { class: "field radio" }, el("label", {}, "Render"), range),
-      el("div", { style: "color:var(--dim);font-size:11px" },
-        `Timeline ${S.timeline.width} x ${S.timeline.height} at ${S.timeline.fps} fps. ${S.markIn != null || S.markOut != null ? `In ${this.tc(S.markIn ?? 0)}, out ${this.tc(S.markOut ?? this.endFrame())}.` : "Set In and Out with I and O."}`),
-      el("button", { class: "primary", "data-act": "add-queue" }, "Add to Render Queue"));
+      el("div", { class: "rs-title" }, `Render Settings - ${p.label}`),
+      el("div", { class: "rs-body", style: "padding-bottom:0" },
+        field("Filename", name),
+        field("Location", el("div", { class: "ro", title: "Renders are written on the connector computer; download them from the Render Queue" }, "Connector renders folder")),
+        field("Render", el("div", { class: "opts" }, el("label", {}, el("input", { type: "radio", checked: true, name: "single" }), " Single clip"),
+          el("label", { title: "Coming in a later version", style: "color:var(--faint)" }, el("input", { type: "radio", disabled: true, name: "single" }), " Individual clips"))),
+        field("Range", el("div", { class: "ro" }, range))),
+      tabs, body,
+      el("div", { class: "rs-foot" }, el("button", { class: "primary", "data-act": "add-queue" }, "Add to Render Queue")));
     this.drawQueue();
   }
 
@@ -892,7 +1268,8 @@ class App {
     const D = S.deliver;
     const luts = {};
     const clips = [];
-    for (const c of [...S.clips].sort((a, b) => a.track - b.track || a.start - b.start)) {
+    // a disabled video track is left out of the render, as in Resolve
+    for (const c of [...S.clips].filter((c) => !this.trackOff(c.track)).sort((a, b) => a.track - b.track || a.start - b.start)) {
       let lutId = null;
       if (!G.isIdentity(c.grade)) {
         const text = G.cubeText(G.bakeLut(c.grade, 33), `${S.name} ${c.id}`);
@@ -909,6 +1286,7 @@ class App {
 
   async addToQueue() {
     if (!this.state.clips.length) { toast("The timeline is empty"); return; }
+    if (this.state.clips.every((c) => this.trackOff(c.track))) { toast("Every video track is disabled"); return; }
     const req = await this.buildRenderRequest();
     this.pending.push({ id: uid(), req, label: req.name, preset: req.preset });
     this.drawQueue();
@@ -940,13 +1318,16 @@ class App {
     const root = $("#render-queue");
     if (!root) return;
     root.innerHTML = "";
+    const n = this.pending.length + this.jobs.length;
+    $("#queue-count").textContent = n ? `${n} job${n === 1 ? "" : "s"}` : "";
+    let k = 0;
     for (const p of this.pending)
-      root.append(el("div", { class: "job" }, el("div", { class: "jt" }, el("b", {}, p.label), el("span", {}, "ready")),
+      root.append(el("div", { class: "job" }, el("div", { class: "jt" }, el("b", {}, `Job ${++k}: ${p.label}`), el("span", {}, "ready")),
         el("div", { class: "jm" }, `${(this.presets?.[p.preset]?.label) || p.preset}, ${p.req.engine}`),
         el("button", { onclick: () => { this.pending = this.pending.filter((x) => x !== p); this.drawQueue(); } }, "Remove")));
     for (const j of this.jobs) {
       const box = el("div", { class: `job ${j.state}` },
-        el("div", { class: "jt" }, el("b", { title: j.id }, j.name), el("span", {}, j.state)),
+        el("div", { class: "jt" }, el("b", { title: j.id }, `Job ${++k}: ${j.name}`), el("span", {}, j.state)),
         el("div", { class: "jm" }, `${j.engine ? (j.engine === "resolve" ? "DaVinci Resolve" : "ffmpeg") : j.engine_wanted}: ${j.message}`),
         el("div", { class: "bar" }, el("i", { style: `width:${j.state === "done" ? 100 : j.progress || 0}%` })));
       if (j.download_url) box.append(el("div", { class: "jm" }, el("a", { href: j.download_url, download: j.file_name }, `Download ${j.file_name}`),

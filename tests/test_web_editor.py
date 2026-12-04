@@ -511,3 +511,19 @@ def test_resolve_builds_and_renders_in_our_project(data, monkeypatch):
     assert it.graph.luts[1].endswith("0123456789abcdef.cube")
     assert os.path.exists(os.path.join(data, "resolve-luts", "Web editor", "0123456789abcdef.cube"))
     assert p.settings["colorScienceMode"] == "davinciYRGB"
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_waveform_peaks_from_the_proxy(data):
+    from web_editor import media
+    item = {"id": "w1", "kind": "video", "audio": True, "proxy": "w1.mp4"}
+    out = media.proxy_path("w1", "video")
+    subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1",   # amplitude 1/8
+                    "-af", "volume=4", "-c:a", "aac", out], check=True, timeout=60)
+    w = media.waveform(item)
+    assert w["rate"] == media.WAVE_RATE
+    assert 45 <= len(w["peaks"]) <= 60
+    assert max(w["peaks"]) > 100 and all(0 <= p <= 255 for p in w["peaks"])
+    assert media.waveform(item) == w                         # cached
+    assert media.waveform({"id": "s1", "kind": "still", "audio": False, "proxy": "s1.png"}) is None
+    assert media.public({**item, "name": "x"})["wave_url"] == "api/media/w1/wave"

@@ -6,6 +6,7 @@ the grade expects (Resolve, not color managed, works on code values too). Stills
 the originals.
 """
 
+import array
 import hashlib
 import json
 import os
@@ -155,6 +156,46 @@ def make_proxy(item, log=print):
     return item
 
 
+WAVE_RATE = 50          # peaks per second of source
+
+
+def wave_path(mid):
+    return config.path("waves", f"{mid}.json")
+
+
+def waveform(item):
+    """Peaks of the item's audio for drawing in timeline clips: {"rate": 50, "peaks": [0..255, ...]} (one per 1/50 s),
+    made once from the proxy with ffmpeg and cached. None when the item has no audio."""
+    if not item.get("audio") or item.get("kind") == "still" or not item.get("proxy"):
+        return None
+    out = wave_path(item["id"])
+    try:
+        with open(out, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        pass
+    sr = 8000
+    r = subprocess.run([config.FFMPEG, "-hide_banner", "-loglevel", "error", "-i", proxy_path(item["id"], item["kind"]),
+                        "-vn", "-ac", "1", "-ar", str(sr), "-f", "s16le", "-"],
+                       capture_output=True, timeout=600, creationflags=NO_WINDOW)
+    if r.returncode != 0:
+        return None
+    pcm = r.stdout
+    n = len(pcm) // 2
+    step = sr // WAVE_RATE
+    peaks = []
+    samples = array.array("h")
+    samples.frombytes(pcm[: n * 2])
+    for i in range(0, n, step):
+        chunk = samples[i:i + step]
+        peaks.append(min(255, max(abs(min(chunk)), abs(max(chunk))) * 255 // 32767))
+    j = {"rate": WAVE_RATE, "peaks": peaks}
+    with open(out + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(j, f, separators=(",", ":"))
+    os.replace(out + ".tmp", out)
+    return j
+
+
 def register(path, name=None, log=print, proxy=True):
     """Add a file to the pool (the file stays where it is) and make its proxy."""
     path = os.path.abspath(path)
@@ -198,6 +239,7 @@ def public(item):
     out = {k: item.get(k) for k in keys}
     out["proxy_url"] = f"api/media/{item['id']}/proxy" if item.get("proxy") else None
     out["thumb_url"] = f"api/media/{item['id']}/thumb" if item.get("thumb") else None
+    out["wave_url"] = f"api/media/{item['id']}/wave" if item.get("audio") and item.get("kind") != "still" else None
     return out
 
 

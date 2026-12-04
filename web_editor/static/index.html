@@ -9,89 +9,248 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%23333'/%3E%3Ccircle cx='8' cy='8' r='3' fill='%234aa3ff'/%3E%3C/svg%3E">
 </head>
 <body>
-<div id="app">
-  <header id="topbar">
-    <div class="tb-left"><span class="brand" data-icon="logo"></span><span class="brand-name">Web editor</span>
-      <span class="menu"><button data-act="new-edit" title="New edit">New</button><button data-act="open-edit" title="Open a saved edit">Open</button><button data-act="save" title="Save (Ctrl+S)">Save</button></span></div>
-    <div class="tb-center"><input id="edit-name" spellcheck="false" value="Untitled edit" title="Edit name"><span id="save-state"></span></div>
-    <div class="tb-right"><span id="resolve-state" title="DaVinci Resolve connector">Resolve: checking</span></div>
+<div id="app" data-page="edit">
+  <!-- menu bar: the menus, the connector state -->
+  <header id="menubar">
+    <span class="brand" data-icon="logo"></span>
+    <nav class="menus">
+      <button data-menu="file">File</button><button data-menu="edit">Edit</button><button data-menu="trim">Trim</button>
+      <button data-menu="timeline">Timeline</button><button data-menu="clip">Clip</button><button data-menu="mark">Mark</button>
+      <button data-menu="view">View</button><button data-menu="playback">Playback</button><button data-menu="color">Color</button>
+      <button data-menu="workspace">Workspace</button><button data-menu="help">Help</button>
+    </nav>
+    <span id="resolve-state" title="DaVinci Resolve connector">Resolve: checking</span>
   </header>
 
+  <!-- interface toolbar: panel toggles on the left and right, the edit's name in the middle -->
+  <div id="toolbar">
+    <div class="tb-side tb-l">
+      <span class="tgroup" data-for="media"><button class="ptog" data-toggle="media.storage"><i data-icon="bin"></i>Media Storage</button></span>
+      <span class="tgroup" data-for="cut"><button class="ptog" disabled title="Coming with the Cut page"><i data-icon="pool"></i>Media Pool</button><button class="ptog" disabled title="Coming with the Cut page"><i data-icon="clips"></i>Sync Bin</button><button class="ptog" disabled title="Coming with the Cut page"><i data-icon="effects"></i>Transitions</button><button class="ptog" disabled title="Coming with the Cut page"><i data-icon="index"></i>Titles</button></span>
+      <span class="tgroup" data-for="edit"><button class="ptog" data-toggle="edit.pool"><i data-icon="pool"></i>Media Pool</button><button class="ptog" data-toggle="edit.fx"><i data-icon="effects"></i>Effects</button><button class="ptog" data-toggle="edit.index"><i data-icon="index"></i>Edit Index</button><button class="ptog" data-toggle="edit.sound"><i data-icon="sound"></i>Sound Library</button></span>
+      <span class="tgroup" data-for="fusion"><button class="ptog" disabled title="Coming with the Fusion page"><i data-icon="pool"></i>Media Pool</button><button class="ptog" disabled title="Coming with the Fusion page"><i data-icon="effects"></i>Effects</button><button class="ptog" disabled title="Coming with the Fusion page"><i data-icon="clips"></i>Clips</button><button class="ptog" disabled title="Coming with the Fusion page"><i data-icon="nodes"></i>Nodes</button></span>
+      <span class="tgroup" data-for="color"><button class="ptog" data-toggle="color.gallery"><i data-icon="gallery"></i>Gallery</button><button class="ptog" data-toggle="color.luts"><i data-icon="luts"></i>LUTs</button><button class="ptog" data-toggle="color.pool"><i data-icon="pool"></i>Media Pool</button><button class="ptog" data-toggle="color.clips"><i data-icon="clips"></i>Clips</button></span>
+      <span class="tgroup" data-for="fairlight"><button class="ptog" disabled title="Coming with the Fairlight page"><i data-icon="pool"></i>Media Pool</button><button class="ptog" disabled title="Coming with the Fairlight page"><i data-icon="effects"></i>Effects</button><button class="ptog" disabled title="Coming with the Fairlight page"><i data-icon="index"></i>Index</button><button class="ptog" disabled title="Coming with the Fairlight page"><i data-icon="sound"></i>Sound Library</button></span>
+      <span class="tgroup" data-for="deliver"><button class="ptog" data-toggle="deliver.settings"><i data-icon="render"></i>Render Settings</button></span>
+    </div>
+    <div class="tb-c"><input id="edit-name" spellcheck="false" value="Untitled edit" title="Edit name (click to rename)"><span id="save-state"></span></div>
+    <div class="tb-side tb-r">
+      <span class="tgroup" data-for="media"><button class="ptog" data-toggle="media.meta"><i data-icon="metadata"></i>Metadata</button></span>
+      <span class="tgroup" data-for="cut"><button class="ptog" disabled title="Coming with the Cut page"><i data-icon="metadata"></i>Metadata</button><button class="ptog" disabled title="Coming with the Cut page"><i data-icon="inspector"></i>Inspector</button></span>
+      <span class="tgroup" data-for="edit"><button class="ptog" disabled title="The audio mixer is coming in a later version"><i data-icon="mixer"></i>Mixer</button><button class="ptog" data-toggle="edit.inspector"><i data-icon="inspector"></i>Inspector</button></span>
+      <span class="tgroup" data-for="fusion"><button class="ptog" disabled title="Coming with the Fusion page"><i data-icon="keyframes"></i>Keyframes</button><button class="ptog" disabled title="Coming with the Fusion page"><i data-icon="inspector"></i>Inspector</button></span>
+      <span class="tgroup" data-for="color"><button class="ptog" data-toggle="color.nodes"><i data-icon="nodes"></i>Nodes</button><button class="ptog" data-act="lightbox" id="lightbox-btn"><i data-icon="lightbox"></i>Lightbox</button></span>
+      <span class="tgroup" data-for="fairlight"><button class="ptog" disabled title="Coming with the Fairlight page"><i data-icon="mixer"></i>Mixer</button><button class="ptog" disabled title="Coming with the Fairlight page"><i data-icon="scopes"></i>Meters</button><button class="ptog" disabled title="Coming with the Fairlight page"><i data-icon="inspector"></i>Inspector</button></span>
+      <span class="tgroup" data-for="deliver"><button class="ptog" data-toggle="deliver.queue"><i data-icon="queue"></i>Render Queue</button></span>
+    </div>
+  </div>
+
   <main id="pages">
-    <!-- the viewer is one canvas, moved into whichever page is showing -->
-    <section class="page" data-page="media">
-      <div class="panel grow"><div class="ph"><span>Media Pool</span><span class="ph-tools"><button data-act="import">Import Media</button><button data-act="test-media">Make Test Media</button></span></div>
-        <div class="pool pool-grid" data-pool></div></div>
+    <!-- the timeline viewer is one canvas, moved into whichever page is showing; the source viewer moves too -->
+
+    <!-- MEDIA -->
+    <section class="page col" data-page="media">
+      <div class="area row" data-size="media.top" style="flex-basis:52%">
+        <div class="panel" data-panel="media.storage" data-size="media.storage" style="flex-basis:22%">
+          <div class="ph"><span>Media Storage</span></div>
+          <div class="storage">
+            <div class="st-row on"><i data-icon="bin"></i>This computer (upload)</div>
+            <div class="st-row"><i data-icon="testmedia"></i>Generated test media</div>
+            <div class="st-drop">Drop video, stills, audio or .cube LUTs anywhere in the window to import them.</div>
+            <div class="st-btns"><button data-act="import"><i data-icon="import"></i>Import Media</button><button data-act="test-media"><i data-icon="testmedia"></i>Make Test Media</button></div>
+          </div>
+        </div>
+        <div class="split" data-resize="prev"></div>
+        <div class="source-slot grow" data-source-slot="media"></div>
+        <div class="split" data-resize="next"></div>
+        <div class="panel" data-panel="media.meta" data-size="media.meta" style="flex-basis:22%">
+          <div class="ph"><span>Metadata</span></div><div id="media-meta" class="meta"></div>
+        </div>
+      </div>
+      <div class="split" data-resize="prev"></div>
+      <div class="panel grow" data-pool-panel="media" data-view="grid"></div>
     </section>
 
-    <section class="page" data-page="cut"><div class="placeholder"><div data-icon="cut"></div><p>The Cut page is not in this version. Use the Edit page.</p></div></section>
-    <section class="page" data-page="fusion"><div class="placeholder"><div data-icon="fusion"></div><p>Fusion is not in this version.</p></div></section>
-    <section class="page" data-page="fairlight"><div class="placeholder"><div data-icon="fairlight"></div><p>Fairlight is not in this version. Clip audio plays and renders as it is.</p></div></section>
-
-    <section class="page" data-page="edit">
-      <div class="row top">
-        <div class="panel pool-panel"><div class="ph"><span>Media Pool</span><span class="ph-tools"><button data-act="import" title="Import Media">Import</button><button data-act="test-media" title="Make Test Media">Test</button></span></div>
-          <div class="pool pool-list" data-pool></div></div>
-        <div class="panel viewer-panel"><div class="ph"><span>Timeline Viewer</span><span class="ph-tools"><span class="tc" data-tc></span></span></div>
-          <div class="viewer-slot"></div>
-          <div class="transport" data-transport></div></div>
-        <div class="panel inspector"><div class="ph"><span>Inspector</span></div><div id="inspector"></div></div>
+    <!-- CUT (placeholder layout) -->
+    <section class="page col ghost-page" data-page="cut">
+      <div class="area row" style="flex-basis:55%">
+        <div class="panel ghost" style="flex-basis:30%"><div class="ph"><span>Media Pool</span></div></div>
+        <div class="panel ghost grow"><div class="ph"><span>Viewer</span></div><div class="ghost-viewer"></div></div>
       </div>
-      <div class="panel timeline-panel">
-        <div class="ph tl-toolbar">
-          <span class="tools"><button data-tool="select" title="Selection Mode (A)"></button><button data-tool="blade" title="Blade Edit Mode (B)"></button>
-            <button data-act="split" title="Split clip at playhead (Ctrl+B)"></button><button data-act="snap" class="toggle on" title="Snapping (N)"></button></span>
-          <span class="tools"><button data-act="insert" title="Insert Clip (F9)">F9</button><button data-act="overwrite" title="Overwrite Clip (F10)">F10</button><button data-act="append" title="Append at End (Shift+F12)">Append</button></span>
-          <span class="tl-zoom"><span>Zoom</span><input type="range" min="0" max="100" value="40" id="tl-zoom"></span>
+      <div class="panel ghost grow"><div class="ph"><span>Upper timeline</span></div><div class="ghost-tracks"><i></i><i></i></div><div class="ph"><span>Lower timeline</span></div><div class="ghost-tracks"><i></i><i></i><i></i></div></div>
+      <div class="coming-card"><div data-icon="cut"></div><h3>The Cut page is coming</h3><p>Everything it would do works on the Edit page today: insert, overwrite, append, blade and trim.</p><button data-goto="edit">Go to the Edit page (Shift+4)</button></div>
+    </section>
+
+    <!-- EDIT -->
+    <section class="page col" data-page="edit">
+      <div class="area row" data-size="edit.top" style="flex-basis:54%">
+        <div class="col panel-col" data-size="edit.left" style="flex-basis:24%">
+          <div class="panel grow" data-panel="edit.pool" data-pool-panel="edit" data-view="grid"></div>
+          <div class="panel grow" data-panel="edit.fx"><div class="ph"><span>Effects</span></div><div id="fx-library" class="fxlib"></div></div>
+          <div class="panel grow" data-panel="edit.index"><div class="ph"><span>Edit Index</span><span class="ph-tools dim" id="index-count"></span></div><div id="edit-index" class="edl"></div></div>
+          <div class="panel grow" data-panel="edit.sound"><div class="ph"><span>Sound Library</span></div><div class="coming-body"><div data-icon="sound"></div><b>Sound Library is coming</b><span>Searching a sound effects library needs a library on the connector computer. Import audio with Import Media for now.</span></div></div>
+        </div>
+        <div class="split" data-resize="prev"></div>
+        <div class="source-slot" data-source-slot="edit" data-size="edit.source" style="flex-basis:30%"></div>
+        <div class="split" data-resize="prev"></div>
+        <div class="panel viewer-panel grow" data-viewer="timeline">
+          <div class="vhead"><span class="vzoom" title="The viewer fits the picture to the panel">Fit</span><span class="vtitle" data-tl-name>Timeline</span><span class="tc dur" data-tl-dur></span><span class="tc big" data-tc></span></div>
+          <div class="viewer-slot"></div>
+          <div class="vscrub" data-vscrub="timeline"><i class="vin"></i><i class="vph"></i></div>
+          <div class="transport" data-transport></div>
+        </div>
+        <div class="split" data-resize="next"></div>
+        <div class="panel inspector-panel" data-panel="edit.inspector" data-size="edit.insp" style="flex-basis:21%">
+          <div class="ph tabs" id="insp-tabs"><button data-itab="video" class="on">Video</button><button data-itab="audio">Audio</button><button data-itab="effect">Effect</button><button data-itab="transition">Transition</button><button data-itab="file">File</button></div>
+          <div id="inspector"></div>
+        </div>
+      </div>
+      <div class="split" data-resize="prev"></div>
+      <div class="panel timeline-panel grow">
+        <div class="tl-toolbar">
+          <span class="tools">
+            <button data-tool="select" title="Selection Mode (A)"></button><button data-tool="trim" title="Trim Edit Mode (T): dragging an edge ripples the clips after it"></button><button data-act="dyntrim" class="soon" title="Dynamic Trim Mode (W) is coming in a later version"></button><button data-tool="blade" title="Blade Edit Mode (B)"></button>
+          </span>
+          <span class="tools"><button data-act="insert" title="Insert Clip (F9)"></button><button data-act="overwrite" title="Overwrite Clip (F10)"></button><button data-act="replace" title="Replace Clip (F11): the source clip replaces the clip under the playhead"></button><button data-act="append" title="Append at End of Timeline (Shift+F12)" class="txt">Append</button></span>
+          <span class="tools"><button data-act="snap" class="toggle on" title="Snapping (N)"></button><button data-act="linked" class="toggle on" title="Linked Selection: clip audio always moves with its video in this version"></button><button data-act="poslock" class="toggle" title="Position Lock: clips cannot be moved or trimmed"></button></span>
+          <span class="tools"><button data-act="flag-menu" class="drop" title="Flag the selected clip"></button><button data-act="marker-menu" class="drop" title="Markers (M adds one at the playhead)"></button></span>
+          <span class="tools"><button data-act="split" title="Split Clip at the playhead (Ctrl+B)"></button></span>
+          <span class="tl-zoom"><button data-act="zoom-fit" title="Full Extent Zoom (Shift+Z)"></button><button data-act="zoom-detail" title="Detail Zoom"></button><button data-act="zoom-out" title="Zoom Out (Ctrl+-)"></button><input type="range" min="0" max="100" value="40" id="tl-zoom" title="Timeline zoom (Ctrl+wheel)"></span>
         </div>
         <div id="timeline"></div>
       </div>
     </section>
 
-    <section class="page" data-page="color">
-      <div class="row top">
-        <div class="panel lut-panel"><div class="ph"><span>LUTs</span><span class="ph-tools"><button data-act="lut-upload" title="Add a .cube LUT">Add</button></span></div><div id="lut-list"></div>
-          <div class="ph sub"><span>Clip</span></div><div id="clip-info"></div></div>
-        <div class="panel viewer-panel"><div class="ph"><span data-viewer-title>Viewer</span><span class="ph-tools"><button data-act="bypass" class="toggle" title="Bypass all grades (Shift+D)">Bypass</button><span class="tc" data-tc></span></span></div>
-          <div class="viewer-slot"></div>
-          <div class="transport" data-transport></div></div>
-        <div class="panel node-panel"><div class="ph"><span>Nodes</span><span class="ph-tools"><button data-act="node-add" title="Add Serial Node (Alt+S)">+ Serial</button><button data-act="node-bypass" title="Enable or disable the current node (Ctrl+D)">Ctrl+D</button><button data-act="node-delete" title="Delete node">Delete</button><button data-act="node-reset" title="Reset the node's grade">Reset</button></span></div>
-          <div id="nodes"></div></div>
+    <!-- FUSION (placeholder layout) -->
+    <section class="page col ghost-page" data-page="fusion">
+      <div class="area row" style="flex-basis:55%">
+        <div class="panel ghost grow"><div class="ph"><span>Viewer 1</span></div><div class="ghost-viewer"></div></div>
+        <div class="panel ghost grow"><div class="ph"><span>Viewer 2</span></div><div class="ghost-viewer"></div></div>
       </div>
-      <div class="panel clip-strip-panel"><div id="clip-strip"></div></div>
-      <div class="row bottom">
-        <div class="panel palette"><div class="ph tabs" id="palette-tabs"><button data-pal="primaries" class="on">Primaries</button><button data-pal="curves">Curves</button><span class="ph-tools"><span id="node-name"></span></span></div>
-          <div class="pal" data-pal-body="primaries" id="primaries"></div>
-          <div class="pal hidden" data-pal-body="curves" id="curves"></div></div>
-        <div class="panel scopes-panel"><div class="ph"><span>Scopes</span><span class="ph-tools"><select id="scope-a"><option value="parade">Parade</option><option value="waveform">Waveform</option><option value="vectorscope">Vectorscope</option><option value="histogram">Histogram</option></select><select id="scope-b"><option value="">1 up</option><option value="vectorscope" selected>Vectorscope</option><option value="waveform">Waveform</option><option value="parade">Parade</option><option value="histogram">Histogram</option></select></span></div>
-          <div id="scopes"><canvas id="scope-canvas-a"></canvas><canvas id="scope-canvas-b"></canvas></div></div>
+      <div class="area row grow">
+        <div class="panel ghost grow"><div class="ph"><span>Nodes</span></div><div class="ghost-nodes"><i></i><i></i><i></i></div></div>
+        <div class="panel ghost" style="flex-basis:24%"><div class="ph"><span>Inspector</span></div></div>
       </div>
+      <div class="coming-card"><div data-icon="fusion"></div><h3>Fusion is coming</h3><p>Compositing, titles and motion graphics need a node compositor in the browser. Position, zoom, rotation and crop work in the Edit page Inspector.</p><button data-goto="edit">Go to the Edit page (Shift+4)</button></div>
     </section>
 
-    <section class="page" data-page="deliver">
-      <div class="row top">
-        <div class="panel render-settings"><div class="ph"><span>Render Settings</span></div><div id="render-settings"></div></div>
-        <div class="panel viewer-panel"><div class="ph"><span>Viewer</span><span class="ph-tools"><span class="tc" data-tc></span></span></div>
+    <!-- COLOR -->
+    <section class="page col" data-page="color">
+      <div class="area row" data-size="color.top" style="flex-basis:50%">
+        <div class="col panel-col" data-size="color.left" style="flex-basis:17%">
+          <div class="panel grow" data-panel="color.gallery"><div class="ph"><span>Gallery</span><span class="ph-tools"><button data-act="grab-still" class="ib" title="Grab Still (Ctrl+Alt+G)"><i data-icon="still"></i></button></span></div><div id="gallery" class="gallery"></div></div>
+          <div class="panel grow" data-panel="color.luts"><div class="ph"><span>LUTs</span><span class="ph-tools"><button data-act="lut-upload" class="ib" title="Add a .cube LUT"><i data-icon="plus"></i></button></span></div><div id="lut-list"></div></div>
+          <div class="panel grow" data-panel="color.pool" data-pool-panel="color" data-view="list"></div>
+        </div>
+        <div class="split" data-resize="prev"></div>
+        <div class="panel viewer-panel grow" data-viewer="color">
+          <div class="vhead"><span class="vzoom">Fit</span><span class="vtitle" data-viewer-title>Viewer</span><button data-act="bypass" class="toggle vbtn" title="Bypass all grades (Shift+D)">Bypass</button><span class="tc big" data-tc></span></div>
           <div class="viewer-slot"></div>
-          <div class="transport" data-transport></div></div>
-        <div class="panel render-queue"><div class="ph"><span>Render Queue</span><span class="ph-tools"><button data-act="render-all" class="primary">Render All</button></span></div><div id="render-queue"></div>
-          <div class="ph sub"><span>DaVinci Resolve</span><span class="ph-tools"><button data-act="resolve-quit" title="Quit the headless Resolve this editor started">Quit headless</button></span></div><div id="resolve-panel"></div></div>
+          <div class="vscrub" data-vscrub="color"><i class="vin"></i><i class="vph"></i></div>
+          <div class="transport" data-transport></div>
+        </div>
+        <div class="split" data-resize="next"></div>
+        <div class="panel node-panel" data-panel="color.nodes" data-size="color.nodes" style="flex-basis:33%">
+          <div class="ph"><span>Nodes</span><span class="ph-tools"><span id="node-name" class="dim"></span><button data-act="node-add" class="ib" title="Add Serial Node (Alt+S)"><i data-icon="plus"></i></button><button data-act="node-bypass" title="Enable or disable the current node (Ctrl+D)">Ctrl+D</button><button data-act="node-delete" title="Delete node">Delete</button><button data-act="node-reset" title="Reset the node's grade">Reset</button></span></div>
+          <div id="nodes"></div>
+        </div>
       </div>
-      <div class="panel deliver-timeline"><div id="deliver-timeline"></div></div>
+      <div class="split" data-resize="prev"></div>
+      <div class="panel clips-panel" data-panel="color.clips"><div id="clip-strip"></div><div id="mini-tl"></div></div>
+      <div class="area row grow">
+        <div class="panel palette" data-group="left" data-size="color.pal1" style="flex-basis:37%">
+          <div class="ptabs">
+            <button data-pal="match" data-soon><i data-icon="match"></i>Color Match</button><button data-pal="primaries" class="on"><i data-icon="wheels"></i>Primaries</button><button data-pal="hdr" data-soon><i data-icon="hdr"></i>HDR</button><button data-pal="rgbmixer" data-soon><i data-icon="rgbmixer"></i>RGB Mixer</button><button data-pal="motion" data-soon><i data-icon="motion"></i>Motion Effects</button>
+          </div>
+          <div class="pal" data-pal-body="primaries" id="primaries"></div>
+          <div class="pal hidden" data-pal-body="soon"></div>
+        </div>
+        <div class="split" data-resize="prev"></div>
+        <div class="panel palette grow" data-group="center">
+          <div class="ptabs">
+            <button data-pal="curves" class="on"><i data-icon="curves"></i>Curves</button><button data-pal="warper" data-soon><i data-icon="warper"></i>Color Warper</button><button data-pal="qualifier" data-soon><i data-icon="qualifier"></i>Qualifier</button><button data-pal="window" data-soon><i data-icon="window"></i>Window</button><button data-pal="tracker" data-soon><i data-icon="tracker"></i>Tracker</button><button data-pal="magicmask" data-soon><i data-icon="magicmask"></i>Magic Mask</button><button data-pal="blur" data-soon><i data-icon="blur"></i>Blur</button><button data-pal="key" data-soon><i data-icon="key"></i>Key</button><button data-pal="sizing" data-soon><i data-icon="sizing"></i>Sizing</button>
+          </div>
+          <div class="pal" data-pal-body="curves" id="curves"></div>
+          <div class="pal hidden" data-pal-body="soon"></div>
+        </div>
+        <div class="split" data-resize="next"></div>
+        <div class="panel palette" data-group="right" data-size="color.pal3" style="flex-basis:26%">
+          <div class="ptabs">
+            <button data-pal="keyframes" data-soon><i data-icon="keyframes"></i>Keyframes</button><button data-pal="scopes" class="on"><i data-icon="scopes"></i>Scopes</button><button data-pal="info"><i data-icon="info"></i>Info</button>
+            <span class="ptools" data-pal-tools="scopes"><select id="scope-a"><option value="parade">Parade</option><option value="waveform">Waveform</option><option value="vectorscope">Vectorscope</option><option value="histogram">Histogram</option></select><select id="scope-b"><option value="">1 up</option><option value="vectorscope" selected>Vectorscope</option><option value="waveform">Waveform</option><option value="parade">Parade</option><option value="histogram">Histogram</option></select></span>
+          </div>
+          <div class="pal" data-pal-body="scopes" id="scopes"><canvas id="scope-canvas-a"></canvas><canvas id="scope-canvas-b"></canvas></div>
+          <div class="pal hidden" data-pal-body="info"><div id="clip-info"></div></div>
+          <div class="pal hidden" data-pal-body="soon"></div>
+        </div>
+      </div>
+      <div id="lightbox" class="hidden"></div>
+    </section>
+
+    <!-- FAIRLIGHT (placeholder layout) -->
+    <section class="page col ghost-page" data-page="fairlight">
+      <div class="panel ghost" style="flex-basis:14%"><div class="ph"><span>Monitoring</span></div><div class="ghost-meters"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
+      <div class="area row grow">
+        <div class="panel ghost grow"><div class="ph"><span>Tracks</span></div><div class="ghost-tracks"><i></i><i></i><i></i><i></i></div></div>
+        <div class="panel ghost" style="flex-basis:26%"><div class="ph"><span>Mixer</span></div><div class="ghost-meters tall"><i></i><i></i><i></i><i></i></div></div>
+      </div>
+      <div class="coming-card"><div data-icon="fairlight"></div><h3>Fairlight is coming</h3><p>Clip audio plays in the viewer and renders as it is. Mute and solo on the Edit page tracks work for playback.</p><button data-goto="edit">Go to the Edit page (Shift+4)</button></div>
+    </section>
+
+    <!-- DELIVER -->
+    <section class="page row" data-page="deliver">
+      <div class="panel render-settings" data-panel="deliver.settings" data-size="deliver.settings" style="flex-basis:24%">
+        <div class="ph"><span>Render Settings</span></div><div id="render-settings"></div>
+      </div>
+      <div class="split" data-resize="prev"></div>
+      <div class="col grow">
+        <div class="area row" data-size="deliver.top" style="flex-basis:60%">
+          <div class="panel viewer-panel grow" data-viewer="deliver">
+            <div class="vhead"><span class="vzoom">Fit</span><span class="vtitle" data-tl-name>Timeline</span><span class="tc dur" data-tl-dur></span><span class="tc big" data-tc></span></div>
+            <div class="viewer-slot"></div>
+            <div class="vscrub" data-vscrub="deliver"><i class="vin"></i><i class="vph"></i></div>
+            <div class="transport" data-transport></div>
+          </div>
+          <div class="split" data-resize="next"></div>
+          <div class="panel render-queue" data-panel="deliver.queue" data-size="deliver.queue" style="flex-basis:30%">
+            <div class="ph"><span>Render Queue</span><span class="ph-tools dim" id="queue-count"></span></div><div id="render-queue"></div>
+            <div class="queue-foot"><button data-act="render-all" class="primary">Render All</button></div>
+            <div class="ph sub"><span>DaVinci Resolve</span><span class="ph-tools"><button data-act="resolve-quit" title="Quit the headless Resolve this editor started">Quit headless</button></span></div><div id="resolve-panel"></div>
+          </div>
+        </div>
+        <div class="split" data-resize="prev"></div>
+        <div class="panel deliver-timeline grow">
+          <div class="ph"><span>Timeline</span><span class="ph-tools"><label class="dim">Render</label><select id="render-range"><option value="all">Entire Timeline</option><option value="inout">In/Out Range</option></select></span></div>
+          <div id="deliver-timeline"></div>
+        </div>
+      </div>
     </section>
   </main>
 
+  <!-- page bar: product and edit name on the left, the pages in the middle, project manager and settings on the right -->
   <nav id="pagebar">
-    <button data-page="media" title="Media (Shift+2)"><span data-icon="media"></span>Media</button>
-    <button data-page="cut" title="Cut (Shift+3)"><span data-icon="cut"></span>Cut</button>
-    <button data-page="edit" title="Edit (Shift+4)"><span data-icon="edit"></span>Edit</button>
-    <button data-page="fusion" title="Fusion (Shift+5)"><span data-icon="fusion"></span>Fusion</button>
-    <button data-page="color" title="Color (Shift+6)"><span data-icon="color"></span>Color</button>
-    <button data-page="fairlight" title="Fairlight (Shift+7)"><span data-icon="fairlight"></span>Fairlight</button>
-    <button data-page="deliver" title="Deliver (Shift+8)"><span data-icon="deliver"></span>Deliver</button>
+    <div class="pb-l"><span class="brand" data-icon="logo"></span><b>Web editor</b><span class="pb-proj" data-proj-name></span></div>
+    <div class="pb-c">
+      <button data-page="media" title="Media (Shift+2)"><span data-icon="media"></span>Media</button>
+      <button data-page="cut" title="Cut (Shift+3)"><span data-icon="cut"></span>Cut</button>
+      <button data-page="edit" title="Edit (Shift+4)"><span data-icon="edit"></span>Edit</button>
+      <button data-page="fusion" title="Fusion (Shift+5)"><span data-icon="fusion"></span>Fusion</button>
+      <button data-page="color" title="Color (Shift+6)"><span data-icon="color"></span>Color</button>
+      <button data-page="fairlight" title="Fairlight (Shift+7)"><span data-icon="fairlight"></span>Fairlight</button>
+      <button data-page="deliver" title="Deliver (Shift+8)"><span data-icon="deliver"></span>Deliver</button>
+    </div>
+    <div class="pb-r"><button data-act="open-edit" title="Edits (open a saved edit)"><span data-icon="home"></span></button><button data-act="settings" title="Workspace and keyboard shortcuts"><span data-icon="gear"></span></button></div>
   </nav>
 </div>
-<div id="viewer-host" class="hidden"><canvas id="viewer"></canvas></div>
+<div id="viewer-host" class="hidden"><canvas id="viewer"></canvas>
+  <!-- the source viewer: plays the media pool clip, with its own In and Out -->
+  <div class="panel viewer-panel source-viewer" data-viewer="source" id="source-viewer">
+    <div class="vhead"><span class="vzoom">Fit</span><span class="vtitle" id="src-name">Source</span><span class="tc dur" id="src-dur"></span><span class="tc big" id="src-tc">00:00:00:00</span></div>
+    <div class="viewer-slot src-slot"><video id="src-video" muted playsinline preload="auto" class="hidden"></video><img id="src-img" alt="" class="hidden"><span class="vmsg" id="src-msg">Double-click a clip in the Media Pool to view it here</span></div>
+    <div class="vscrub" data-vscrub="source"><i class="vin"></i><i class="vph"></i></div>
+    <div class="transport" data-src-transport></div>
+  </div>
+</div>
 <div id="menu" class="ctx hidden"></div>
 <div id="toast" class="hidden"></div>
 <input type="file" id="file-media" multiple accept="video/*,image/*,audio/*,.mov,.mxf,.mkv" class="hidden">

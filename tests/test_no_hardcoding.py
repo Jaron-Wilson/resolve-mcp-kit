@@ -30,7 +30,7 @@ def _text_files():
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
         for name in files:
             path = os.path.join(base, name)
-            if os.path.abspath(path) == os.path.abspath(__file__):
+            if os.path.abspath(path) == os.path.abspath(__file__) or name == ".git":   # a worktree's .git file
                 continue
             try:
                 with open(path, encoding="utf-8") as f:
