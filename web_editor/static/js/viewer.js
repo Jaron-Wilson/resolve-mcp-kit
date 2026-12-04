@@ -28,6 +28,8 @@ uniform float uN;
 uniform vec2 uSrcSize;
 uniform vec4 uCrop;      // left, right, top, bottom in source pixels
 uniform vec2 uFlip;
+uniform float uOpacity;  // transitions and title fades
+uniform vec3 uWipe;      // revealed fraction, direction (0 left, 1 right, 2 up, 3 down), on
 in vec2 vUv;
 out vec4 o;
 vec3 at(ivec3 i) { return texelFetch(uLut, i, 0).rgb; }
@@ -46,9 +48,15 @@ void main() {
   vec2 px = vec2(vUv.x * uSrcSize.x, (1.0 - vUv.y) * uSrcSize.y);
   if (px.x < uCrop.x || px.x > uSrcSize.x - uCrop.y || px.y < uCrop.z || px.y > uSrcSize.y - uCrop.w) discard;
   vec2 suv = vec2(uFlip.x > 0.5 ? 1.0 - vUv.x : vUv.x, uFlip.y > 0.5 ? 1.0 - vUv.y : vUv.y);
-  vec3 c = texture(uSrc, suv).rgb;
+  if (uWipe.z > 0.5) {
+    float p = uWipe.x;
+    bool keep = uWipe.y < 0.5 ? vUv.x < p : uWipe.y < 1.5 ? vUv.x > 1.0 - p : uWipe.y < 2.5 ? vUv.y < p : vUv.y > 1.0 - p;
+    if (!keep) discard;
+  }
+  vec4 t = texture(uSrc, suv);
+  vec3 c = t.rgb;
   if (uLutOn == 1) c = lut(c);
-  o = vec4(clamp(c, 0.0, 1.0), 1.0);
+  o = vec4(clamp(c, 0.0, 1.0), t.a * uOpacity);
 }`;
 
 function compile(gl, type, src) {
@@ -73,7 +81,7 @@ export class Viewer {
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
     this.prog = p;
     this.u = {};
-    for (const n of ["uTl", "uSize", "uMove", "uRot", "uSrc", "uLut", "uLutOn", "uN", "uSrcSize", "uCrop", "uFlip"])
+    for (const n of ["uTl", "uSize", "uMove", "uRot", "uSrc", "uLut", "uLutOn", "uN", "uSrcSize", "uCrop", "uFlip", "uOpacity", "uWipe"])
       this.u[n] = gl.getUniformLocation(p, n);
     const buf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
@@ -128,7 +136,23 @@ export class Viewer {
     this.fb = { fb, tex, w, h };
   }
 
-  _source(el, isVideo) {
+  // a solid color (dip to color) as a 2 x 2 canvas
+  solid(color) {
+    this.solids = this.solids || new Map();
+    let c = this.solids.get(color);
+    if (!c) {
+      c = document.createElement("canvas");
+      c.width = c.height = 2;
+      const x = c.getContext("2d");
+      x.fillStyle = color;
+      x.fillRect(0, 0, 2, 2);
+      c.complete = true; c.naturalWidth = 2;
+      this.solids.set(color, c);
+    }
+    return c;
+  }
+
+  _source(el, isVideo, dynamic = false) {
     const gl = this.gl;
     let t = this.srcTex.get(el);
     if (!t) {
@@ -142,8 +166,9 @@ export class Viewer {
     }
     gl.bindTexture(gl.TEXTURE_2D, t.tex);
     // nothing to upload yet: a still that has not loaded, a video with no frame (a black upload would stick)
-    if (isVideo ? el.readyState < 2 : !(el.complete && el.naturalWidth)) return t.uploaded ? t.tex : null;
-    if (isVideo || !t.uploaded) {
+    const ready = el instanceof HTMLCanvasElement ? el.width > 0 : isVideo ? el.readyState >= 2 : el.complete && el.naturalWidth;
+    if (!ready) return t.uploaded ? t.tex : null;
+    if (isVideo || dynamic || !t.uploaded) {
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
       gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
@@ -195,9 +220,11 @@ export class Viewer {
     gl.useProgram(this.prog);
     gl.bindVertexArray(this.vao);
     gl.uniform2f(this.u.uTl, this.W, this.H);
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     for (const L of layers) {
-      if (!L.el) continue;
-      const tex = this._source(L.el, L.isVideo);
+      if (!L.el || (L.opacity ?? 1) <= 0) continue;
+      const tex = this._source(L.el, L.isVideo, L.dynamic);
       if (!tex) continue;
       const t = L.transform;
       const base = fitMode === "fill" ? Math.max(this.W / L.w, this.H / L.h) : Math.min(this.W / L.w, this.H / L.h);
@@ -208,6 +235,9 @@ export class Viewer {
       gl.uniform2f(this.u.uSrcSize, L.w, L.h);
       gl.uniform4f(this.u.uCrop, t.cropLeft, t.cropRight, t.cropTop, t.cropBottom);
       gl.uniform2f(this.u.uFlip, t.flipX ? 1 : 0, t.flipY ? 1 : 0);
+      gl.uniform1f(this.u.uOpacity, L.opacity ?? 1);
+      const W = L.wipe;
+      gl.uniform3f(this.u.uWipe, W ? W.p : 0, W ? ["left", "right", "up", "down"].indexOf(W.dir) : 0, W ? 1 : 0);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.uniform1i(this.u.uSrc, 0);
@@ -225,6 +255,7 @@ export class Viewer {
       gl.uniform1i(this.u.uLut, 1);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
+    gl.disable(gl.BLEND);
     // show it
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb.fb);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);

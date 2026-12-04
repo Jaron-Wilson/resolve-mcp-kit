@@ -3,6 +3,8 @@
 
 import { $, $$, el, scrub } from "./ui.js";
 import { icon } from "./icons.js";
+import * as E from "./editops.js";
+import { FONT_FAMILY } from "./titles.js";
 
 const fmtDur = (s) => {
   s = Math.max(0, s || 0);
@@ -24,16 +26,62 @@ function buildPool(app, panel) {
       el("button", { class: "ib", title: "Import Media (Ctrl+I)", "data-act": "import", html: icon("import") }),
       el("button", { class: "ib", title: "Make test media on the connector", "data-act": "test-media", html: icon("testmedia") })));
   const body = el("div", { class: "pool-body" });
-  if (where !== "color") {
+  if (where === "media" || where === "edit") {
     body.append(el("div", { class: "bins" },
       el("div", { class: "bin on" }, el("i", { "data-icon": "bin", html: icon("bin") }), "Master"),
       el("div", { class: "bhead" }, "Smart Bins"),
       el("div", { class: "bin", title: "Smart bins are coming" }, el("i", { html: icon("smartbin") }), "Video"),
       el("div", { class: "bin", title: "Smart bins are coming" }, el("i", { html: icon("smartbin") }), "Stills")));
   }
-  body.append(el("div", { class: "pool", "data-pool": "" }));
+  const pool = el("div", { class: "pool", "data-pool": "" });
+  body.append(pool);
   panel.append(head, body);
   panel.dataset.built = "1";
+  poolMarquee(app, pool);
+}
+
+// drag on empty pool space: a rectangle that selects the clips it touches (Shift adds, Ctrl toggles)
+function poolMarquee(app, pool) {
+  pool.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || e.target.closest(".mitem, tr")) return;
+    const r0 = pool.getBoundingClientRect();
+    const x0 = e.clientX - r0.left + pool.scrollLeft, y0 = e.clientY - r0.top + pool.scrollTop;
+    const mode = e.ctrlKey || e.metaKey ? "toggle" : e.shiftKey ? "add" : "set";
+    const before = new Set(app.poolSet);
+    const box = el("div", { class: "marquee" });
+    let moved = false;
+    const mv = (ev) => {
+      const r = pool.getBoundingClientRect();
+      const x1 = ev.clientX - r.left + pool.scrollLeft, y1 = ev.clientY - r.top + pool.scrollTop;
+      if (!moved && Math.hypot(x1 - x0, y1 - y0) < 4) return;
+      if (!moved) pool.append(box);
+      moved = true;
+      const L = Math.min(x0, x1), T = Math.min(y0, y1), W = Math.abs(x1 - x0), H = Math.abs(y1 - y0);
+      Object.assign(box.style, { left: `${L}px`, top: `${T}px`, width: `${W}px`, height: `${H}px` });
+      const hit = new Set();
+      for (const it of pool.querySelectorAll("[data-mid]")) {
+        const b = it.getBoundingClientRect();
+        const bx = b.left - r.left + pool.scrollLeft, by = b.top - r.top + pool.scrollTop;
+        if (bx < L + W && bx + b.width > L && by < T + H && by + b.height > T) hit.add(it.dataset.mid);
+      }
+      let next;
+      if (mode === "set") next = hit;
+      else if (mode === "add") next = new Set([...before, ...hit]);
+      else { next = new Set(before); for (const id of hit) { if (next.has(id)) next.delete(id); else next.add(id); } }
+      app.poolSet = next;
+      for (const it of pool.querySelectorAll("[data-mid]")) it.classList.toggle("sel", next.has(it.dataset.mid));
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", mv);
+      window.removeEventListener("pointerup", up);
+      box.remove();
+      if (!moved && mode === "set") app.poolSet = new Set();
+      if (app.poolSet.size) app.state.poolSel = [...app.poolSet][0];
+      drawPools(app);
+    };
+    window.addEventListener("pointermove", mv);
+    window.addEventListener("pointerup", up);
+  });
 }
 
 function poolMeta(m) {
@@ -42,9 +90,27 @@ function poolMeta(m) {
 }
 
 function poolItemEvents(app, it, m) {
-  it.addEventListener("click", () => { app.state.poolSel = m.id; app.source.load(m.id); drawPools(app); drawMediaMeta(app); });
+  it.dataset.mid = m.id;
+  it.addEventListener("click", (e) => {
+    const s = new Set(app.poolSet);
+    if (e.ctrlKey || e.metaKey) { if (s.has(m.id)) s.delete(m.id); else s.add(m.id); }
+    else if (e.shiftKey) s.add(m.id);
+    else { s.clear(); s.add(m.id); }
+    app.poolSet = s;
+    app.state.poolSel = m.id;
+    app.source.load(m.id);
+    drawPools(app);
+    drawMediaMeta(app);
+  });
   it.addEventListener("dblclick", () => { app.state.poolSel = m.id; app.source.load(m.id); app.setActiveViewer("source"); });
-  it.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/x-media", m.id); e.dataTransfer.effectAllowed = "copy"; });
+  it.addEventListener("dragstart", (e) => {
+    // several selected clips drag together and go onto the timeline one after another
+    const many = app.poolSet.has(m.id) && app.poolSet.size > 1
+      ? Object.values(app.media).filter((x) => app.poolSet.has(x.id) && x.state === "ready").map((x) => x.id) : null;
+    if (many) e.dataTransfer.setData("text/x-media-list", JSON.stringify(many));
+    e.dataTransfer.setData("text/x-media", m.id);
+    e.dataTransfer.effectAllowed = "copy";
+  });
 }
 
 export function drawPools(app) {
@@ -63,7 +129,7 @@ export function drawPools(app) {
     if (grid) {
       for (const m of items) {
         const kindIcon = m.kind === "still" ? "still" : m.kind === "audio" ? "sound" : null;
-        const it = el("div", { class: `mitem${app.state.poolSel === m.id ? " sel" : ""}`, draggable: m.state === "ready" ? "true" : "false", title: `${m.name}\n${poolMeta(m)}` },
+        const it = el("div", { class: `mitem${app.poolSet.has(m.id) || (!app.poolSet.size && app.state.poolSel === m.id) ? " sel" : ""}`, draggable: m.state === "ready" ? "true" : "false", title: `${m.name}\n${poolMeta(m)}` },
           el("div", { class: "mthumb" }, m.thumb_url ? el("img", { src: m.thumb_url, draggable: "false" }) : el("div", { class: "noimg" }),
             m.state === "ready" && m.kind !== "still" ? el("span", { class: "mdur" }, fmtDur(m.duration)) : null,
             kindIcon ? el("i", { class: "mkind", html: icon(kindIcon) }) : null),
@@ -74,7 +140,7 @@ export function drawPools(app) {
     } else {
       const tb = el("tbody");
       for (const m of items) {
-        const tr = el("tr", { class: app.state.poolSel === m.id ? "sel" : "", draggable: m.state === "ready" ? "true" : "false", title: poolMeta(m) },
+        const tr = el("tr", { class: app.poolSet.has(m.id) || (!app.poolSet.size && app.state.poolSel === m.id) ? "sel" : "", draggable: m.state === "ready" ? "true" : "false", title: poolMeta(m) },
           el("td", {}, m.thumb_url ? el("img", { src: m.thumb_url, draggable: "false" }) : null, m.name),
           el("td", {}, m.state !== "ready" ? m.state : m.kind === "still" ? "still" : fmtDur(m.duration)),
           el("td", {}, m.width ? `${m.width}x${m.height}` : ""),
@@ -135,13 +201,10 @@ export function drawInspector(app) {
   root.innerHTML = "";
   const S = app.state;
   const c = app.currentClip();
-  const m = c ? app.media[c.media] || {} : null;
-  if (tab === "audio") {
-    root.append(soonTab("Clip volume, pan and EQ are coming. Clip audio plays and renders at its own level; the mute and solo buttons on the audio track headers work for playback."));
-    return;
-  }
-  if (tab === "effect") { root.append(soonTab("Effects on clips are coming in a later version.")); return; }
-  if (tab === "transition") { root.append(soonTab("Transitions are coming in a later version. Cuts render exactly.")); return; }
+  const m = c ? (E.isTitle(c) ? { name: "Text", kind: "title" } : app.media[c.media] || {}) : null;
+  if (tab === "audio") { audioInspector(app, root, c); return; }
+  if (tab === "effect") { effectInspector(app, root, c); return; }
+  if (tab === "transition") { transitionInspector(app, root); return; }
   if (tab === "file") {
     if (!c) { root.append(el("div", { class: "empty" }, "Select a clip on the timeline")); return; }
     const row = (k, v) => el("div", { class: "irow" }, el("label", {}, k), el("span", { style: "grid-column: span 2" }, v ?? ""));
@@ -152,6 +215,7 @@ export function drawInspector(app) {
       row("Source In", app.tc(c.in)), row("Clip Duration", app.tc(c.dur).replace(/^01/, "00"))] }));
     return;
   }
+  if (c && E.isTitle(c)) root.append(titleSection(app, c));
   if (c) {
     const t = c.transform;
     const f = (key, o) => scrub({ get: () => t[key], set: (v) => { t[key] = v; app.timelineChanged(false, true); },
@@ -197,6 +261,112 @@ export function drawInspector(app) {
   el("div", { class: "ihint" }, "Drag a value to change it, double-click to type, Alt+click to reset."));
 }
 
+// ---- titles, clip audio, transitions, effects ----
+
+function row(label, ...ctl) { return el("div", { class: "irow" }, el("label", {}, label), ...ctl); }
+
+function titleSection(app, c) {
+  const t = c.title;
+  const ch = (commit) => { c.ver = (c.ver || 0) + 1; app.timelineChanged(commit, !commit); };
+  const num = (key, o) => scrub({ get: () => t[key], set: (v) => { t[key] = v; ch(false); }, commit: () => ch(true), ...o });
+  const text = el("textarea", { rows: 3, spellcheck: "false" });
+  text.value = t.text;
+  text.addEventListener("keydown", (e) => e.stopPropagation());
+  text.addEventListener("input", () => { t.text = text.value; ch(false); });
+  text.addEventListener("change", () => ch(true));
+  const font = el("select", {}, ...Object.keys(FONT_FAMILY).map((k) => el("option", { value: k, selected: t.font === k }, k === "sans" ? "Sans (Arial)" : k === "serif" ? "Serif (Times)" : "Mono (Consolas)")));
+  font.addEventListener("change", () => { t.font = font.value; ch(true); });
+  const bold = el("button", { class: t.bold ? "on" : "", onclick: (e) => { t.bold = !t.bold; e.target.classList.toggle("on", t.bold); ch(true); } }, "Bold");
+  const color = el("input", { type: "color", value: t.color });
+  color.addEventListener("input", () => { t.color = color.value; ch(false); });
+  color.addEventListener("change", () => ch(true));
+  const bgOn = el("input", { type: "checkbox", checked: !!t.bg });
+  const bg = el("input", { type: "color", value: t.bg || "#000000" });
+  bgOn.addEventListener("change", () => { t.bg = bgOn.checked ? bg.value : null; ch(true); });
+  bg.addEventListener("input", () => { if (bgOn.checked) { t.bg = bg.value; ch(false); } });
+  bg.addEventListener("change", () => ch(true));
+  return section(app, "insp.title", "Title", { body: [
+    el("div", { class: "irow", style: "grid-template-columns:92px 1fr" }, el("label", {}, "Text"), text),
+    row("Font", font, bold),
+    row("Size", num("size", { step: 0.5, min: 4, max: 2000, digits: 1, def: 96 }), color),
+    el("div", { class: "irow", style: "grid-template-columns:92px 1fr" }, el("label", {}, "Position"),
+      el("span", { class: "xy" }, el("b", {}, "X"), num("x", { step: 0.002, min: -1, max: 2, digits: 3, def: 0.5 }), el("b", {}, "Y"), num("y", { step: 0.002, min: -1, max: 2, digits: 3, def: 0.5 }))),
+    row("Background", el("span", { class: "inl" }, bgOn, bg), num("bgOpacity", { step: 0.005, min: 0, max: 1, digits: 2, def: 0.6, title: "Background opacity" })),
+    row("Fade In", num("fadeIn", { step: 0.25, min: 0, max: c.dur, digits: 0, def: 0, title: "frames" }), el("span", { class: "dim" }, "frames")),
+    row("Fade Out", num("fadeOut", { step: 0.25, min: 0, max: c.dur, digits: 0, def: 0, title: "frames" }), el("span", { class: "dim" }, "frames"))] });
+}
+
+export function audioInspector(app, root, c) {
+  if (!c || !app.hasAudio(c)) {
+    root.append(el("div", { class: "empty" }, c ? "This clip has no audio." : "Select a clip with audio on the timeline."));
+    return;
+  }
+  const a = () => c.audio || (c.audio = { gain: 0, fadeIn: 0, fadeOut: 0 });
+  const num = (key, o) => scrub({ get: () => (c.audio || {})[key] || 0, set: (v) => { a()[key] = key === "gain" ? Math.round(v * 10) / 10 : Math.round(v); app.timelineChanged(false); },
+    commit: () => app.timelineChanged(true), ...o });
+  const key = `A${c.track}`;
+  const ts = app.trackState(key);
+  const tnum = (prop, o) => scrub({ get: () => app.trackState(key)[prop] || 0, set: (v) => app.setTrack(key, prop, Math.round(v * 100) / 100, false), commit: () => app.commit(), ...o });
+  const tog = (prop, label) => el("button", { class: ts[prop] ? "on" : "", onclick: () => { app.setTrack(key, prop, !app.trackState(key)[prop], true); drawInspector(app); } }, label);
+  root.append(
+    section(app, "insp.clipaudio", "Volume", { body: [
+      row("Clip Volume", num("gain", { step: 0.1, min: -60, max: 12, digits: 1, def: 0, format: (v) => `${v > 0 ? "+" : ""}${v.toFixed(1)} dB` }), el("span")),
+      row("Fade In", num("fadeIn", { step: 0.25, min: 0, max: c.dur, digits: 0, def: 0 }), el("span", { class: "dim" }, "frames")),
+      row("Fade Out", num("fadeOut", { step: 0.25, min: 0, max: c.dur, digits: 0, def: 0 }), el("span", { class: "dim" }, "frames"))] }),
+    section(app, "insp.track", `Track ${key}`, { body: [
+      row("Fader", tnum("fader", { step: 0.1, min: -60, max: 12, digits: 1, def: 0, format: (v) => `${v > 0 ? "+" : ""}${v.toFixed(1)} dB` }), el("span")),
+      row("Pan", tnum("pan", { step: 0.01, min: -1, max: 1, digits: 2, def: 0 }), el("span")),
+      row("", tog("mute", "Mute"), tog("solo", "Solo"))] }),
+    el("div", { class: "ihint" }, "Clip volume and fades also show on the clip in the timeline: drag the line up or down, drag the corner handles for fades. EQ and the compressor are on the Fairlight page mixer. All of it renders."));
+}
+
+function transitionInspector(app, root) {
+  const st = app.selTrans;
+  const c = st && app.clipById(st.id);
+  const t = c && (st.side === "in" ? c.tIn : c.tOut);
+  if (!t) {
+    root.append(el("div", { class: "empty" }, "Select a transition on the timeline, or add one:"),
+      el("div", { class: "ibtns" }, ...Object.entries(E.TRANSITIONS).map(([k, n]) => el("button", { onclick: () => app.transitionAtNearestEdit(k) }, n))),
+      el("div", { class: "ihint" }, "A transition goes on the edit point nearest the playhead. Drag one from Effects onto a clip edge, or press Ctrl+T for a cross dissolve."));
+    return;
+  }
+  const ch = (commit) => app.timelineChanged(commit, false);
+  const kind = el("select", {}, ...Object.entries(E.TRANSITIONS).map(([k, n]) => el("option", { value: k, selected: t.kind === k }, n)));
+  kind.addEventListener("change", () => { t.kind = kind.value; ch(true); drawInspector(app); });
+  const fps = app.state.timeline.fps;
+  const plan = app.plan();
+  const it = plan.items.find((i) => i.owner === c.id && i.side === st.side);
+  const got = it ? it.b - it.a : 0;
+  const body = [row("Type", kind, el("span")),
+    row("Duration", scrub({ get: () => t.dur, set: (v) => { t.dur = Math.max(1, Math.round(v)); ch(false); }, commit: () => ch(true), step: 0.25, min: 1, max: 3600, digits: 0, def: Math.round(fps),
+      format: (v) => `${Math.round(v)} f (${(v / fps).toFixed(2)} s)` }), el("span")),
+    row("Alignment", el("span", { class: "ro" }, it && it.a < (st.side === "in" ? c.start : c.start + c.dur) && it.b > (st.side === "in" ? c.start : c.start + c.dur) ? "Center on edit" : st.side === "in" ? "Start on edit" : "End on edit"), el("span"))];
+  if (got < t.dur) body.push(el("div", { class: "ihint warn" }, `${got} of ${t.dur} frames: the clips do not have enough source frames beyond the edit (handles).`));
+  if (t.kind === "dip") {
+    const col = el("input", { type: "color", value: t.color || "#000000" });
+    col.addEventListener("input", () => { t.color = col.value; ch(false); });
+    col.addEventListener("change", () => ch(true));
+    body.push(row("Color", col, el("span")));
+  }
+  if (t.kind === "wipe") {
+    const dir = el("select", {}, ...[["left", "Left to right"], ["right", "Right to left"], ["up", "Bottom to top"], ["down", "Top to bottom"]].map(([v, l]) => el("option", { value: v, selected: t.dir === v }, l)));
+    dir.addEventListener("change", () => { t.dir = dir.value; ch(true); });
+    body.push(row("Direction", dir, el("span")));
+  }
+  body.push(el("div", { class: "ibtns" }, el("button", { onclick: () => app.setTransition(c, st.side, null) }, "Delete Transition")));
+  root.append(section(app, "insp.trans", E.TRANSITIONS[t.kind], { body }));
+}
+
+function effectInspector(app, root, c) {
+  if (!c || E.isTitle(c)) { root.append(el("div", { class: "empty" }, "Select a video clip on the timeline.")); return; }
+  const comp = c.fusion;
+  const nodes = comp ? comp.nodes.filter((n) => n.type !== "MediaIn" && n.type !== "MediaOut") : [];
+  root.append(section(app, "insp.fusion", "Fusion Composition", { body: [
+    el("div", { class: "ihint", style: "padding:2px 0" }, nodes.length ? `${nodes.length} node${nodes.length === 1 ? "" : "s"}: ${nodes.map((n) => n.id).join(", ")}` : "No Fusion nodes on this clip."),
+    el("div", { class: "ibtns" }, el("button", { onclick: () => { app.selectClip(c.id, true); app.showPage("fusion"); } }, "Open in Fusion Page"))] }),
+  section(app, "insp.fx", "Open Effects", { soon: "Blur, sharpen and the other open effects are coming; Fusion's Blur node blurs a clip today." }));
+}
+
 // ---- the Edit Index ----
 
 export function drawIndex(app) {
@@ -210,8 +380,8 @@ export function drawIndex(app) {
   const src = (f) => app.tc(f).replace(/^\d\d/, "00");
   const tb = el("tbody");
   clips.forEach((c, i) => {
-    const m = app.media[c.media] || {};
-    const tr = el("tr", { class: c.id === app.state.clipId ? "sel" : "" },
+    const m = E.isTitle(c) ? { name: `Text: ${c.title.text.split("\n")[0]}` } : app.media[c.media] || {};
+    const tr = el("tr", { class: app.isSelected(c.id) ? "sel" : "" },
       el("td", {}, String(i + 1).padStart(3, "0")), el("td", {}, m.name || "?"), el("td", {}, `V${c.track}`), el("td", {}, "C"),
       el("td", {}, src(c.dur)), el("td", {}, src(c.in)), el("td", {}, src(c.in + c.dur)), el("td", {}, app.tc(c.start)), el("td", {}, app.tc(c.start + c.dur)),
       el("td", {}, c.flag ? el("span", { style: `display:inline-block;width:8px;height:8px;border-radius:1px;background:${c.flag}` }) : ""));
@@ -221,24 +391,31 @@ export function drawIndex(app) {
   root.append(el("table", { class: "ptable", title: `Timecodes at ${fps} fps` }, el("thead", {}, el("tr", {}, ...["#", "Reel", "V", "C", "Dur", "Source In", "Source Out", "Record In", "Record Out", "Flag"].map((h) => el("th", {}, h)))), tb));
 }
 
-// ---- the Effects library (the categories are shown; nothing in it is in this version yet) ----
+// ---- the Effects library: transitions and Text work (drag onto the timeline or double-click), the rest is coming ----
 
 const FX = {
-  "Video Transitions": ["Cross Dissolve", "Dip to Color", "Smooth Cut", "Wipe", "Push"],
-  "Audio Transitions": ["Cross Fade +3 dB", "Cross Fade 0 dB", "Cross Fade -3 dB"],
-  "Titles": ["Text", "Scrolling text", "Lower third"],
-  "Generators": ["Solid Color", "Color Bars", "Gradient", "Noise"],
-  "Effects": ["Adjustment Clip", "Fade In and Out"],
-  "Filters": ["Blur", "Sharpen", "Film grain", "Vignette"],
-  "Audio FX": ["Equalizer", "Compressor", "Noise reduction"],
+  "Video Transitions": [["Cross Dissolve", { type: "transition", kind: "dissolve" }], ["Dip to Color", { type: "transition", kind: "dip" }],
+    ["Wipe", { type: "transition", kind: "wipe" }], ["Smooth Cut"], ["Push"]],
+  "Audio Transitions": [["Cross Fade +3 dB"], ["Cross Fade 0 dB"], ["Cross Fade -3 dB"]],
+  "Titles": [["Text", { type: "title" }], ["Scrolling text"], ["Lower third"]],
+  "Generators": [["Solid Color"], ["Color Bars"], ["Gradient"], ["Noise"]],
+  "Effects": [["Adjustment Clip"], ["Fusion Composition", { type: "fusion" }]],
+  "Filters": [["Blur"], ["Sharpen"], ["Film grain"], ["Vignette"]],
+  "Audio FX": [["Equalizer", { type: "mixer" }], ["Compressor", { type: "mixer" }], ["Noise reduction"]],
 };
 
-export function buildFx(root) {
+export function buildFx(root, app) {
   if (!root) return;
   root.innerHTML = "";
   const tree = el("div", { class: "fxtree" });
   const list = el("div", { class: "fxlist" });
   let cur = "Video Transitions";
+  const use = (fx) => {
+    if (fx.type === "transition") app.transitionAtNearestEdit(fx.kind);
+    else if (fx.type === "title") app.addTitle(app.titleTrack(), Math.round(app.state.playhead));
+    else if (fx.type === "fusion") { const c = app.currentClip(); if (c) app.showPage("fusion"); else app.toast("Select a clip first"); }
+    else if (fx.type === "mixer") app.showPage("fairlight");
+  };
   const draw = () => {
     tree.innerHTML = "";
     tree.append(el("div", { class: "h" }, "Toolbox"));
@@ -248,7 +425,18 @@ export function buildFx(root) {
       tree.append(el("div", { class: k === cur ? "on" : "", onclick: () => { cur = k; draw(); } }, k));
     }
     list.innerHTML = "";
-    for (const n of FX[cur]) list.append(el("div", { class: "fxitem", title: "Coming in a later version" }, el("span", { class: "sw" }), n, el("em", {}, "Coming")));
+    for (const [n, fx] of FX[cur]) {
+      if (!fx) { list.append(el("div", { class: "fxitem", title: "Coming in a later version" }, el("span", { class: "sw" }), n, el("em", {}, "Coming"))); continue; }
+      const drag = fx.type === "transition" || fx.type === "title";
+      const it = el("div", { class: "fxitem live", draggable: drag ? "true" : "false",
+        title: fx.type === "transition" ? `${n}: drag onto a clip edge, or double-click for the edit nearest the playhead`
+          : fx.type === "title" ? "Text: drag onto a video track, or double-click to add it at the playhead"
+            : fx.type === "mixer" ? `${n}: on each track's channel strip (Fairlight page mixer)` : "Opens the Fusion page for the selected clip" },
+        el("span", { class: `sw ${fx.kind || fx.type}` }), n, fx.type === "mixer" ? el("em", {}, "Mixer") : null);
+      it.addEventListener("dblclick", () => use(fx));
+      if (drag) it.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/x-fx", JSON.stringify(fx)); e.dataTransfer.effectAllowed = "copy"; });
+      list.append(it);
+    }
   };
   draw();
   root.append(tree, list);

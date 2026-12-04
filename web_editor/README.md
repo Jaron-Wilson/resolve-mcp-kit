@@ -1,4 +1,4 @@
-# Web editor (step 1): a browser editor that renders through DaVinci Resolve Studio
+# Web editor: a browser editor that renders through DaVinci Resolve Studio
 
 A video editor in the browser, laid out the way DaVinci Resolve users expect (page tabs along the bottom, viewer on
 top, node graph, primaries wheels, curves, scopes, the same terms and keyboard shortcuts), that does the editing and
@@ -51,7 +51,9 @@ opened) and stops it. Settings go in `pc/web-editor.env.cmd` (not in git):
   go back to the default), and the page bar along the bottom (Shift+2 to Shift+8). Which panels show and their sizes
   are kept in the browser until Workspace > Reset UI Layout. Help > Keyboard Shortcuts lists every key.
 - **Media**: Media Storage (import, test media, drop anywhere), the source viewer, Metadata of the selected clip, and
-  the Media Pool with a bin list, thumbnail or list view and search.
+  the Media Pool with a bin list, thumbnail or list view and search. In the pool, drag on empty space to draw a
+  selection rectangle (Shift adds, Ctrl or Cmd toggles); several selected clips drag onto the timeline together and
+  land one after another (one undo step).
 - **Edit**: toolbar toggles for Media Pool, Effects, Edit Index, Sound Library and Inspector. Dual viewers: the source
   viewer plays the pool clip with its own In and Out (click the viewer or press Q to make it active; I, O, Space and
   J/K/L then work on it), the timeline viewer shows the edit; both have timecode above, a scrub bar, a jog strip and
@@ -61,7 +63,25 @@ opened) and stops it. Settings go in `pc/web-editor.env.cmd` (not in git):
   source), Blade (B), Insert (F9), Overwrite (F10), Replace (F11), Place on Top (F12), Append (Shift+F12), Snapping
   (N), Position Lock, flags, markers (M, Shift+Up/Down), zoom to fit (Shift+Z) and the zoom slider. Drag to move
   (onto another track too), trim either edge, split at playhead (Ctrl+B), delete (Backspace) and ripple delete
-  (Shift+Delete), In and Out (I, O, Alt+X). The Inspector has Video, Audio, Effect, Transition and File tabs and
+  (Shift+Delete), In and Out (I, O, Alt+X).
+  **Selection**: click a clip, Shift+click adds, Ctrl or Cmd+click toggles, Ctrl+A selects all, Esc clears, and a
+  drag on empty timeline space draws a selection rectangle across tracks and time (every clip it touches is selected,
+  video or its linked audio). Selected clips move together: frames and tracks, keeping their offsets, snapping on any
+  edge, leaving clips on locked tracks where they are, overwriting what they land on; one undo step per move.
+  Backspace and Shift+Delete delete or ripple delete the whole selection (a ripple closes time covered on several
+  tracks once). , and . nudge the selection a frame (Shift: five).
+  **Transitions** (Cross Dissolve, Dip to Color with a color, Wipe in four directions) sit on edit points as items
+  with handles: drag one from Effects onto a clip edge, double-click it there, press Ctrl+T, or use Timeline > Add
+  Cross Dissolve; drag its ends to change its length, click it for the Inspector's Transition tab (type, duration,
+  color, direction, alignment), Delete removes it. Between two clips a transition centers on the cut when both have
+  handles (source frames beyond the edit), moves to the side that has them otherwise, and says so when there are not
+  enough; on a clip edge with no neighbour it fades or wipes from what is below (or dips from the color).
+  **Titles**: Effects > Titles > Text (or Timeline > Add Text Title) puts a Text clip on the first free track above
+  V1; the Inspector's Video tab edits its text (several lines), font (sans, serif, mono; bold), size, color, position,
+  a background box with its opacity, and fade in and out in frames.
+  **Audio**: each audio clip shows its clip gain as a line you drag up and down (double-click: 0 dB) and fade handles
+  at its top corners; the waveform follows them. The Inspector's Audio tab has clip volume, fades and the track's
+  fader and pan; the toolbar's Mixer opens the mixer next to the Inspector. The Inspector has Video, Audio, Effect, Transition and File tabs and
   collapsible sections: Transform (Zoom, Position, Rotation Angle, Flip), Cropping and Timeline Settings (1920 x 1080
   or 1080 x 1920, frame rate, "Scale entire image to fit" or "Scale full frame with crop"). The Edit Index lists every
   event with source and record timecodes. Undo and redo (Ctrl+Z, Ctrl+Shift+Z), autosave.
@@ -82,8 +102,33 @@ opened) and stops it. Settings go in `pc/web-editor.env.cmd` (not in git):
   location, Video, Audio and File tabs with format, codec, Render with: Resolve, else ffmpeg / Resolve only / ffmpeg,
   resolution, frame rate), the viewer and the Render Queue (Render All, progress, the log, a download link) on the
   right, the timeline under them with Render: Entire Timeline or In/Out Range.
-- **Cut, Fusion, Fairlight**: their panel layout, dimmed, with a note that the page is coming and a button to the
-  Edit page.
+- **Cut**: one viewer with Source Clip, Source Tape (every pool clip one after another, scrubbed as one tape) and
+  Timeline modes, the Media Pool, and two timelines that edit the same edit list as the Edit page: the whole edit on
+  top and a zoomed one under it that keeps the playhead in the middle. The edit buttons: Smart Insert (inserts the
+  source at the V1 edit point nearest the playhead), Append, Ripple Overwrite (replaces the clip under the playhead
+  and moves what follows by the difference), Close Up (the source on the track above, punched in to 150 percent),
+  Place on Top (the first free track above at the playhead) and Source Overwrite (the source on the track above,
+  placed so the frame showing in the source viewer lands at the playhead: Resolve lines clips up by source timecode,
+  which these files do not have). Split, Cross Dissolve, Dip to Color and Wipe at the nearest edit, a Text title, and
+  Fast Review (plays the edit at 2x to 16x by its length; again or K stops).
+- **Fusion** (lite): each clip has a comp, a node graph from MediaIn (the clip fitted to the timeline frame) to
+  MediaOut, with Background, Text+, Transform, Merge (background, foreground, mask), Blur, Color Corrector (gain,
+  lift, gamma, saturation) and Rectangle (a mask with soft edge and invert). Add nodes from the node toolbar, the
+  Effects list or the right-click menu (a new node goes after the selected one; Text+ and Background are merged over
+  the flow); drag nodes, drag from an output to an input to connect, click an input to disconnect, Delete removes a
+  node. Viewer 1 shows MediaOut at the playhead, Viewer 2 the selected node (checkerboard where it is transparent).
+  The Inspector edits the selected node; Transform and Text+ position and opacity take keyframes (the diamond at the
+  playhead; once a value has keyframes, changing it adds or moves one), shown on the clip's ruler above the nodes.
+  As in Resolve the comp comes first, then the Color page grade, then the Edit page sizing; the Edit and Color
+  viewers show the comp's output.
+- **Fairlight**: monitoring meters per audio track and the master bus along the top (Web Audio analysers during
+  playback, -60 to 0 dBFS), the audio tracks tall enough to work on clip gain lines and fades, the Inspector for
+  the selected clip's audio, and the mixer: a channel strip per audio track (3 band EQ: low shelf 100 Hz, peak 1 kHz,
+  high shelf 8 kHz, plus or minus 24 dB; a compressor toggle, threshold -24 dB, ratio 4:1; balance pan; mute; solo;
+  a fader from -60 to +12 dB with its meter) and the master bus (fader, meter, loudness). Loudness: Measure Mix
+  measures the whole mix as it renders with ffmpeg's ebur128 on the connector (integrated LUFS, loudness range, true
+  peak); while playing, an approximate figure from the browser (unweighted RMS in 400 ms blocks, gated). Playback
+  goes through Web Audio with the same strip as the render, so what you hear is what renders.
 
 ```mermaid
 flowchart TB
@@ -91,11 +136,25 @@ flowchart TB
   T["Interface toolbar: panel toggles left and right, the edit name in the middle"]
   subgraph W["Workspace (panels with splitters, one page at a time)"]
     direction TB
+    subgraph CU["Cut page"]
+      direction TB
+      CU1["Media Pool | Viewer: Source Clip, Source Tape or Timeline"]
+      CU2["Edit buttons, transitions, title, Fast Review"]
+      CU3["Upper timeline (the whole edit) and lower timeline (zoomed, follows the playhead)"]
+      CU1 --> CU2 --> CU3
+    end
     subgraph E["Edit page"]
       direction TB
-      E1["Media Pool / Effects / Edit Index | Source viewer | Timeline viewer | Inspector"]
-      E2["Timeline toolbar, track headers, ruler with markers, clips, playhead"]
+      E1["Media Pool / Effects / Edit Index | Source viewer | Timeline viewer | Mixer | Inspector"]
+      E2["Timeline toolbar, track headers, ruler with markers, clips, titles, transitions, gain lines, playhead"]
       E1 --> E2
+    end
+    subgraph F["Fusion page"]
+      direction TB
+      F1["Viewer 1 (MediaOut) | Viewer 2 (selected node)"]
+      F2["Keyframes: the clip's ruler"]
+      F3["Effects | Nodes | Inspector"]
+      F1 --> F2 --> F3
     end
     subgraph C["Color page"]
       direction TB
@@ -103,6 +162,12 @@ flowchart TB
       C2["Clip strip and mini timeline"]
       C3["Primaries palette | Curves palette | Scopes and Info"]
       C1 --> C2 --> C3
+    end
+    subgraph FL["Fairlight page"]
+      direction TB
+      FL1["Monitoring meters and loudness"]
+      FL2["Audio tracks | Inspector | Mixer: channel strips and the master bus"]
+      FL1 --> FL2
     end
     subgraph D["Deliver page"]
       direction TB
@@ -118,12 +183,67 @@ flowchart TB
 Screenshots of every page (made with `tools/shots.mjs`, which seeds a demo edit from the generated test media):
 [Media](../docs/screens/media.png), [Cut](../docs/screens/cut.png), [Edit](../docs/screens/edit.png),
 [Fusion](../docs/screens/fusion.png), [Color](../docs/screens/color.png),
-[Fairlight](../docs/screens/fairlight.png), [Deliver](../docs/screens/deliver.png).
+[Fairlight](../docs/screens/fairlight.png), [Deliver](../docs/screens/deliver.png); and three states: a group
+selected with a rectangle and the mixer open ([edit-selection-mixer](../docs/screens/edit-selection-mixer.png)), a
+cross dissolve selected with the Inspector's Transition tab ([edit-transition](../docs/screens/edit-transition.png))
+and the Cut page in Source Tape mode ([cut-source-tape](../docs/screens/cut-source-tape.png)).
 
 ```
 cd <a folder with playwright-core in node_modules>
 node <repo>/web_editor/tools/shots.mjs http://127.0.0.1:8972/ <out folder>     # VIEWPORT=1440x900 for another size
 ```
+
+`tools/clickthrough.mjs` drives the editor the way a person does (mouse drags, keys, buttons and Inspector fields)
+and checks the renders with ffmpeg: a selection rectangle, a group move and its undo, nudges, a cross dissolve with
+Ctrl+T, a Text title from the Cut page edited in the Inspector, a Fusion Text+ node, a fader on the Fairlight mixer,
+a rubber band in the Media Pool and a multi-clip drop, then two renders from the Deliver page. It checks that the
+dissolve frame is the blend of both clips, that title and Fusion text pixels are in the frame, and that the fader at
+-12 dB lowers the render's audio by 12 dB (16 checks; all pass on the development server, 2026-12-03).
+
+```
+WEB_EDITOR_DATA=<data folder> node <repo>/web_editor/tools/clickthrough.mjs http://127.0.0.1:8972/ <out folder>
+```
+
+## What renders where
+
+Transitions, titles, Fusion comps and the mix are one edit list (`edit.py`); `fx.py` turns it into ffmpeg filters and
+`static/js/editops.js`, `titles.js`, `fusion.js` and `audio.js` do the same things in the browser, so the viewer and
+the speakers show what renders. Edits saved before these existed load and render as before (every new field is
+optional).
+
+| | ffmpeg (the fallback, and the pre-render for Resolve) | DaVinci Resolve |
+|---|---|---|
+| Cross dissolve, wipe | the incoming clip's layer starts early (and the outgoing one runs late) by the handles, with `fade=...:alpha=1` or a `geq` alpha wipe over the window, laid over the clips below | pre-rendered window (below) |
+| Dip to color | a `color` layer with an alpha ramp up to the cut and down after it | pre-rendered window |
+| Text titles | `drawtext` on a transparent frame (the text through a file, so any characters work; the box with `boxcolor`), fades as alpha fades, then the clip's grade and sizing like any clip | pre-rendered window |
+| Fusion comps | a filter graph per clip: the clip fitted to the frame, then `color`, `drawtext`, `scale`/`rotate`/`overlay` with keyframe expressions, `overlay` merges, `gblur`, `lutrgb` and `colorchannelmixer`, rectangle masks through `maskedmerge`; then the grade and the Edit sizing | pre-rendered window |
+| Clip gain and fades | `volume` with a per sample envelope expression | the ffmpeg mix (below) |
+| Track EQ, compressor, fader, pan, mute, solo, master | per track: `amix` of its clips, `lowshelf`/`equalizer`/`highshelf`, `acompressor`, `volume`, `pan`; muted (or not soloed) tracks left out; `amix` of the tracks, then the master `volume` | the ffmpeg mix |
+| Loudness | `ebur128` on the same mix (`POST api/loudness`) | the same figure (the mix is ffmpeg's) |
+
+On the Resolve side the clips, transforms and grades go in through the scripting API as before. What it cannot
+build is pre-rendered by ffmpeg from the same edit list and placed in the Resolve timeline, and this is the fallback
+chosen for everything new, for these reasons:
+
+- **Transitions**: Resolve 21's scripting API has no call to add a transition (there is no `AddTransition`). So each
+  window where a transition changes the
+  picture is rendered by ffmpeg, all tracks composited and graded with the same baked LUTs, as ProRes 422 HQ, and
+  laid on a video track above the edit (`patch-<a>-<b>.mov` in the job's folder). Overlapping windows are merged.
+- **Titles and Fusion comps**: the API has `InsertTitleIntoTimeline` / `InsertFusionTitleIntoTimeline` and
+  Fusion comp scripting on a timeline item (`AddFusionComp`, `GetFusionCompByIndex`, then `comp:AddTool`,
+  `ConnectInput`, `SetInput`). They could rebuild Text+, Merge, Transform, Blur and the rest, but the title calls
+  insert at the playhead on a track Resolve picks, keyframes need spline tools wired by hand, and none of it can be
+  checked here (the server has no Resolve, and the development PC's Resolve is not used for automated runs). A
+  pre-rendered window matches the browser and the ffmpeg render exactly, so that is what renders now; rebuilding
+  comps natively in Resolve is listed in the plan below. The clip under a comp still goes into the Resolve timeline,
+  so the project stays editable in Resolve.
+- **The mix**: the API has no audio mixer, clip volume or fade calls. When any audio setting differs from its default,
+  ffmpeg renders the mix to a 24-bit WAV, it goes on a new audio track, and the clip audio tracks are turned off with
+  `Timeline.SetTrackEnable("audio", n, False)`. A Resolve without `SetTrackEnable` makes the job fail on the Resolve
+  side, so "Resolve, else ffmpeg" renders it with ffmpeg instead and "Resolve only" reports why.
+
+The ffmpeg Fusion path works in 8-bit RGBA (the comp's filters do not take 16-bit), so a graded clip with a comp
+has slightly coarser grading than one without; clips without comps keep the 16-bit path measured below.
 
 ## The color pipeline: one source of truth
 
@@ -196,6 +316,7 @@ someone's own project: run `python -m web_editor colorcheck --resolve` and it is
 | GET/POST | `api/luts`, `api/luts/<name>.cube`, `api/luts/upload?name=` | user LUTs |
 | GET/POST | `api/edits`, `api/edits/<id>` | saved edits (the browser's state) |
 | POST | `api/render` | an edit list (see `edit.py`), returns a job |
+| POST | `api/loudness` | an edit list: integrated loudness (LUFS), loudness range and true peak of its mix (ffmpeg ebur128) |
 | GET | `api/jobs`, `api/jobs/<id>`, `api/jobs/<id>/file` | progress, log, download |
 | POST | `api/jobs/<id>/cancel`, `api/resolve/quit` | cancel a waiting job, quit our headless Resolve |
 
@@ -209,7 +330,7 @@ flowchart TB
     CON --> FF["ffmpeg fallback"]
   end
   subgraph S2["Step 2: the timeline editor"]
-    T2["more tracks, titles, transitions,<br/>audio levels, source viewer, ripple and roll trims,<br/>keyframes, power windows, qualifiers"]
+    T2["done: titles, transitions, audio mix, Cut, Fusion lite, Fairlight<br/>next: native Resolve titles and comps, roll and slide trims,<br/>speed changes, power windows, qualifiers"]
   end
   subgraph S3["Step 3: Clipper and other people"]
     CL["Clipper Edit button opens a clip<br/>as an edit"] --> REL["relay on the Clipper server"]
@@ -219,10 +340,12 @@ flowchart TB
   S1 --> S2 --> S3
 ```
 
-Step 2, the timeline editor: more video and audio tracks, a source viewer with its own In/Out (F9/F10 from it),
-ripple, roll, slip and slide trims, transitions and titles (Resolve's Cross Dissolve and Text+ through the API),
-audio levels and fades, speed changes, keyframes for transforms, then on the Color page: Color Warper style
-controls, qualifiers and power windows (masks baked per frame are out of reach for a LUT, so these need node by
+Step 2, the timeline editor: done in this pass are group selection and moves, transitions, titles, clip audio,
+the mixer, the Cut page and Fusion lite. Next: rebuilding titles and Fusion comps natively in Resolve (Text+ and the
+comp's tools through Fusion scripting, checked against a real Resolve) instead of pre-rendered windows, audio
+transitions, audio-only clips on the timeline, roll and slide trims, speed changes, keyframes for the Edit page
+transform, more Fusion tools (Ellipse and Polygon masks, Glow, Text+ layout), then on the Color page: Color Warper
+style controls, qualifiers and power windows (masks baked per frame are out of reach for a LUT, so these need node by
 node rendering in Resolve: the plan is to generate DRX grades rather than LUTs once there is a template set).
 
 Step 3, Clipper integration and a connector per person: Clipper's "Edit" button creates an edit from a clip (media

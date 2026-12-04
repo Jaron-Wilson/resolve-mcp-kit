@@ -10,6 +10,12 @@ import { Layout } from "./layout.js";
 import { SourceViewer } from "./source.js";
 import { fillIcons, icon } from "./icons.js";
 import { $, $$, el, toast, dialog, timecode, contextMenu, hideMenu, menuOpen } from "./ui.js";
+import * as E from "./editops.js";
+import { AudioEngine } from "./audio.js";
+import { Fairlight } from "./fairlight.js";
+import { FusionPage, hasComp } from "./fusion.js";
+import { CutPage } from "./cut.js";
+import { renderTitle, DEFAULT_TITLE } from "./titles.js";
 
 const API = (p) => p;          // every address is relative, so the editor works under any path prefix
 const HDR = { "X-Web-Editor": "1" };
@@ -60,6 +66,12 @@ class App {
     this.activeViewer = "timeline";
     this.waves = {};
     this.markerColor = "Blue";
+    this.sel = new Set();          // selected timeline clips (state.clipId is the one the Inspector and Color show)
+    this.poolSet = new Set();      // selected media pool clips
+    this.selTrans = null;          // the selected transition: {id, side}
+    this.titleCanvases = new Map();
+    this.toast = toast;
+    this.post = post;
     this.state = this.freshState();
     this.params = new URLSearchParams(location.search);
   }
@@ -71,7 +83,7 @@ class App {
       clips: [], playhead: 0, markIn: null, markOut: null, clipId: null, nodeIndex: 0, page: "edit",
       bypassAll: false, poolSel: null,
       deliver: { preset: "youtube-1080p", engine: "auto", range: "all", fileName: "" },
-      markers: [], gallery: [], tracks: {},
+      markers: [], gallery: [], tracks: {}, master: { fader: 0 },
     };
   }
 
@@ -82,10 +94,14 @@ class App {
     this.layout = new Layout({ onChange: () => this.panelsChanged(), onResize: (done) => this.panelsChanged(done) });
     this.viewer = new Viewer($("#viewer"));
     this.source = new SourceViewer(this);
-    buildFx($("#fx-library"));
+    buildFx($("#fx-library"), this);
     this.color = new ColorPage(this);
+    this.audio = new AudioEngine(this);
     this.tl = new Timeline(this, $("#timeline"));
-    this.dtl = new Timeline(this, $("#deliver-timeline"));
+    this.dtl = new Timeline(this, $("#deliver-timeline"), { mode: "deliver" });
+    this.cut = new CutPage(this);
+    this.fusion = new FusionPage(this);
+    this.fairlight = new Fairlight(this);
     this.tl.setZoom(Number($("#tl-zoom").value));
     this.dtl.setZoom(30);
     this.buildTransport();
@@ -194,8 +210,11 @@ class App {
     toast(this.loop ? "Loop on" : "Loop off", 900);
   }
 
+  srcPage() { return this.state.page === "edit" || this.state.page === "media" || (this.state.page === "cut" && this.cut && this.cut.mode !== "timeline"); }
+
   setActiveViewer(which) {
-    if (which === "source" && !(this.state.page === "edit" || this.state.page === "media")) which = "timeline";
+    if (this.state.page === "cut" && this.cut) which = this.cut.mode === "timeline" ? "timeline" : "source";
+    if (which === "source" && !this.srcPage()) which = "timeline";
     this.activeViewer = which;
     $$("[data-viewer]").forEach((v) => v.classList.toggle("active-viewer",
       (which === "source") === (v.dataset.viewer === "source") && (this.state.page === "edit" || this.state.page === "media")));
@@ -203,7 +222,15 @@ class App {
 
   panelsChanged(done = true) {
     this.layoutViewer();
-    if (done) { this.color.refresh(); this.tl.render(); this.dtl.render(); }
+    if (done) { this.color.refresh(); this.renderTimelines(); this.fusion.refresh(); this.fairlight.refresh(); }
+  }
+
+  // every timeline view of the edit (the hidden ones draw when their page shows)
+  renderTimelines() {
+    this.tl.render();
+    this.dtl.render();
+    this.cut.render();
+    if (this.state.page === "fairlight") this.fairlight.tl.render();
   }
 
   // ---- the menu bar ----
@@ -227,7 +254,9 @@ class App {
         { label: "Import LUT...", run: () => this.act("lut-upload") }];
       case "edit": return [
         { label: "Undo", key: "Ctrl+Z", off: this.history.length < 2, run: () => this.undo() }, { label: "Redo", key: "Ctrl+Shift+Z", off: !this.future.length, run: () => this.undo(true) }, "-",
-        { label: "Delete", key: "Backspace", off: !c, run: () => this.deleteClip(c, false) }, { label: "Ripple Delete", key: "Shift+Delete", off: !c, run: () => this.deleteClip(c, true) }, "-",
+        { label: "Select All", key: "Ctrl+A", run: () => this.selectAll() }, { label: "Deselect All", key: "Esc", off: !this.sel.size, run: () => this.setSelection(new Set()) },
+        { label: "Delete", key: "Backspace", off: !this.sel.size && !c, run: () => this.deleteSelected(false) }, { label: "Ripple Delete", key: "Shift+Delete", off: !this.sel.size && !c, run: () => this.deleteSelected(true) },
+        { label: "Nudge Left / Right", key: ",  .", off: !this.sel.size, run: () => this.nudge(1) }, "-",
         { label: "Insert", key: "F9", run: () => this.editFromPool("insert") }, { label: "Overwrite", key: "F10", run: () => this.editFromPool("overwrite") },
         { label: "Replace", key: "F11", run: () => this.replaceClip() }, { label: "Place on Top", key: "F12", run: () => this.editFromPool("overwrite", 2) },
         { label: "Append at End of Timeline", key: "Shift+F12", run: () => this.editFromPool("append") }];
@@ -236,7 +265,10 @@ class App {
         { label: "Trim Edit Mode", key: "T", checked: this.tl.tool === "trim", run: () => this.setTool("trim") },
         { label: "Dynamic Trim Mode", key: "W", off: true, title: "Coming", run: () => {} },
         { label: "Blade Edit Mode", key: "B", checked: this.tl.tool === "blade", run: () => this.setTool("blade") }, "-",
-        { label: "Split Clip", key: "Ctrl+B", run: () => this.splitAtPlayhead() }];
+        { label: "Split Clip", key: "Ctrl+B", run: () => this.splitAtPlayhead() }, "-",
+        { label: "Add Cross Dissolve", key: "Ctrl+T", run: () => this.transitionAtNearestEdit("dissolve") },
+        { label: "Add Dip to Color", run: () => this.transitionAtNearestEdit("dip") }, { label: "Add Wipe", run: () => this.transitionAtNearestEdit("wipe") },
+        { label: "Add Text Title", run: () => this.addTitle(this.titleTrack(), Math.round(this.state.playhead)) }];
       case "timeline": return [
         { label: "Snapping", key: "N", checked: this.tl.snap, run: () => this.toggleSnap() },
         { label: "Linked Selection", key: "Ctrl+Shift+L", checked: true, run: () => this.act("linked") },
@@ -280,7 +312,9 @@ class App {
       ["Up / Down", "Previous / next edit"], ["Home / End", "Start / end"], ["Ctrl+/", "Loop"], ["Q", "Source or timeline viewer"],
       ["Editing", ""], ["I  O  Alt+X", "Mark In, Mark Out, clear"], ["F9 F10 F11 F12", "Insert, Overwrite, Replace, Place on Top"], ["Shift+F12", "Append at end"],
       ["A  T  B", "Selection, Trim, Blade mode"], ["Ctrl+B", "Split at playhead"], ["Backspace / Shift+Delete", "Delete / Ripple delete"],
-      ["N", "Snapping"], ["M", "Add marker"], ["Shift+Up / Down", "Previous / next marker"], ["Shift+Z  Ctrl+=  Ctrl+-", "Zoom to fit, in, out"],
+      ["N", "Snapping"], ["M", "Add marker"], ["Ctrl+A  Esc", "Select all clips, clear the selection"],
+      [",  .  (Shift)", "Nudge the selection one frame (five)"], ["Drag on empty timeline", "Select clips with a rectangle (Shift adds, Ctrl toggles)"],
+      ["Ctrl+T", "Cross dissolve at the nearest edit"], ["Shift+Up / Down", "Previous / next marker"], ["Shift+Z  Ctrl+=  Ctrl+-", "Zoom to fit, in, out"],
       ["Ctrl+Z  Ctrl+Shift+Z", "Undo, Redo"], ["Ctrl+S", "Save"],
       ["Color", ""], ["Alt+S  Shift+S", "Add serial node after / before"], ["Ctrl+D", "Enable / disable node"], ["Shift+D", "Bypass all grades"], ["Ctrl+Alt+G", "Grab still"]];
     dialog("Keyboard shortcuts", (box) => {
@@ -313,6 +347,7 @@ class App {
     const sslot = $(`.page[data-page=${name}] [data-source-slot]`);
     if (sslot) sslot.append($("#source-viewer"));
     if (name !== "color") $("#lightbox").classList.add("hidden");
+    if (name === "cut") this.cut.setMode(this.cut.mode);
     this.setActiveViewer(this.activeViewer);
     this.layout.apply();
     if (name === "color" && !this.currentClip()) {
@@ -343,9 +378,10 @@ class App {
     drawMediaMeta(this);
     drawInspector(this);
     drawIndex(this);
-    this.tl.render();
-    this.dtl.render();
+    this.renderTimelines();
     this.color.refresh();
+    this.fusion.refresh();
+    this.fairlight.refresh();
     this.drawDeliver();
     this.updateTc();
   }
@@ -358,7 +394,7 @@ class App {
       const before = JSON.stringify(Object.keys(this.media)) + JSON.stringify(Object.values(this.media).map((m) => m.state));
       this.media = Object.fromEntries(j.media.map((m) => [m.id, m]));
       const after = JSON.stringify(Object.keys(this.media)) + JSON.stringify(Object.values(this.media).map((m) => m.state));
-      if (before !== after) { drawPools(this); this.tl.render(); this.color.drawStrip(); }
+      if (before !== after) { drawPools(this); this.renderTimelines(); this.color.drawStrip(); }
       const working = j.media.some((m) => m.state === "proxy") || j.generating.state === "working";
       clearTimeout(this.mediaT);
       if (working) this.mediaT = setTimeout(() => this.refreshMedia(), 2000);
@@ -419,10 +455,13 @@ class App {
   }
 
   element(clip) {
-    // one element per media and track, so two tracks can show the same media at once
+    // one element per media, track and side: two tracks can show the same media at once, and the two clips of a
+    // dissolve (which can be the same media) each have their own
+    if (E.isTitle(clip)) return null;
     const m = this.media[clip.media];
     if (!m || !m.proxy_url) return null;
-    const key = `${m.id}:${clip.track}`;
+    const row = this.state.clips.filter((c) => c.track === clip.track && !E.isTitle(c)).sort((a, b) => a.start - b.start);
+    const key = `${m.id}:${clip.track}:${row.indexOf(clip) % 2}`;
     let e = this.elements.get(key);
     if (!e) {
       if (m.kind === "still") {
@@ -454,8 +493,7 @@ class App {
     this.waves[mid] = null;
     fetch(API(m.wave_url)).then((r) => r.json()).then((j) => {
       this.waves[mid] = { rate: j.rate || 50, peaks: j.peaks || [] };
-      this.tl.render();
-      this.dtl.render();
+      this.renderTimelines();
     }).catch(() => { this.waves[mid] = { rate: 50, peaks: [] }; });
     return null;
   }
@@ -483,11 +521,274 @@ class App {
     if (!c) return;
     if (this.state.clipId !== id) this.state.nodeIndex = 0;
     this.state.clipId = id;
+    this.sel = new Set([id]);
+    this.selTrans = null;
     if (seek && !(this.state.playhead >= c.start && this.state.playhead < c.start + c.dur)) this.seek(c.start);
+    this.selectionChanged();
+  }
+
+  // ---------- selection ----------
+
+  isSelected(id) { return this.sel.has(id); }
+
+  selectionChanged() {
     drawInspector(this);
-    this.tl.render();
+    drawIndex(this);
+    this.renderTimelines();
     this.color.refresh();
+    this.fusion.refresh();
     this.draw();
+  }
+
+  // live: while a selection rectangle is being drawn (the timeline updates its own boxes)
+  setSelection(ids, live = false) {
+    this.sel = new Set([...ids].filter((id) => this.clipById(id)));
+    if (!this.sel.has(this.state.clipId)) { this.state.clipId = this.sel.size ? [...this.sel][0] : null; this.state.nodeIndex = 0; }
+    this.selTrans = null;
+    if (!live) this.selectionChanged();
+  }
+
+  toggleSel(id) {
+    const s = new Set(this.sel);
+    if (s.has(id)) s.delete(id); else s.add(id);
+    this.setSelection(s);
+    if (s.has(id)) this.setPrimary(id);
+  }
+
+  addSel(id) { this.setSelection(new Set([...this.sel, id])); this.setPrimary(id); }
+
+  setPrimary(id) {
+    if (this.state.clipId === id) return;
+    this.state.clipId = id;
+    this.state.nodeIndex = 0;
+    drawInspector(this);
+    this.color.refresh();
+  }
+
+  selectAll() { this.setSelection(new Set(this.state.clips.map((c) => c.id))); toast(`${this.sel.size} clips selected`, 900); }
+
+  hasAudio(c) {
+    if (E.isTitle(c)) return false;
+    const m = this.media[c.media];
+    return !!(m && m.audio && m.kind !== "still");
+  }
+
+  cloneClip(c) { return { ...structuredCloneClip(c), id: uid() }; }
+
+  deleteSelected(ripple) {
+    if (this.selTrans) { const c = this.clipById(this.selTrans.id); if (c) this.setTransition(c, this.selTrans.side, null); return; }
+    const ids = this.sel.size ? this.sel : new Set(this.state.clipId ? [this.state.clipId] : []);
+    if (!ids.size) return;
+    const locked = (t) => this.trackLocked(t);
+    if ([...ids].every((id) => { const c = this.clipById(id); return c && locked(c.track); })) { toast("Those tracks are locked"); return; }
+    this.state.clips = E.deleteGroup(this.state.clips, ids, ripple, locked);
+    this.sel = new Set();
+    if (!this.clipById(this.state.clipId)) this.state.clipId = null;
+    this.timelineChanged(true);
+  }
+
+  // , and . move the selection a frame (Shift: five), overwriting what they land on
+  nudge(n) {
+    if (!this.sel.size || this.posLock) return;
+    const r = E.moveGroup(this.state.clips, this.sel, n, 0, { locked: (t) => this.trackLocked(t), cloneClip: (c) => this.cloneClip(c) });
+    this.state.clips = r.clips;
+    this.timelineChanged(true);
+  }
+
+  // ---------- transitions and titles ----------
+
+  plan() { return E.planLayers(this.state.clips, this.state.timeline.fps, this.media); }
+
+  transitionItems(plan, track) {
+    return plan.items.filter((i) => {
+      const c = i.track === track && this.clipById(i.owner);
+      return c && (i.side === "in" ? c.tIn : c.tOut);
+    });
+  }
+
+  selectTransition(id, side) {
+    this.selTrans = { id, side };
+    this.inspTab = "transition";
+    if (this.layout && !this.layout.shown("edit.inspector") && this.state.page === "edit") this.layout.toggle("edit.inspector", true);
+    drawInspector(this);
+    this.renderTimelines();
+  }
+
+  // the clip that starts where this one ends, on its track
+  nextAdjacent(c) { return this.state.clips.find((x) => x !== c && x.track === c.track && x.start === c.start + c.dur); }
+
+  setTransition(c, side, kind, opts = {}) {
+    if (!c) return;
+    if (side === "out") { const n = this.nextAdjacent(c); if (n) { c = n; side = "in"; } }
+    const key = side === "in" ? "tIn" : "tOut";
+    if (!kind) { delete c[key]; if (this.selTrans && this.selTrans.id === c.id) this.selTrans = null; }
+    else {
+      const prev = c[key] || {};
+      c[key] = { kind, dur: opts.dur || prev.dur || Math.round(this.state.timeline.fps), color: opts.color || prev.color || "#000000", dir: opts.dir || prev.dir || "left" };
+      this.selTrans = { id: c.id, side };
+      this.inspTab = "transition";
+    }
+    this.timelineChanged(true);
+  }
+
+  transitionAtEnd(c, kind) { this.setTransition(c, "out", kind); }
+
+  // a transition dropped on a clip goes to its nearer edge
+  dropTransition(c, frame, kind) {
+    if (!c) return;
+    this.setTransition(c, frame - c.start < c.start + c.dur - frame ? "in" : "out", kind);
+  }
+
+  // the edit point nearest the playhead on the auto selected video tracks
+  transitionAtNearestEdit(kind) {
+    const f = this.state.playhead;
+    let best = null;
+    for (const c of this.state.clips) {
+      if (this.trackLocked(c.track) || this.trackState(`V${c.track}`).as === false) continue;
+      for (const [side, at] of [["in", c.start], ["out", c.start + c.dur]]) {
+        const d = Math.abs(at - f) + (side === "out" && this.nextAdjacent(c) ? 0.5 : 0);
+        if (!best || d < best.d || (d === best.d && c.track < best.c.track)) best = { c, side, d };
+      }
+    }
+    if (!best) { toast("No edit point to put a transition on"); return; }
+    this.setTransition(best.c, best.side, kind);
+    toast(`${E.TRANSITIONS[kind]} at ${this.tc(best.side === "in" ? best.c.start : best.c.start + best.c.dur)}`, 1400);
+  }
+
+  titleTrack() {
+    const f = Math.round(this.state.playhead), d = Math.round(5 * this.state.timeline.fps);
+    return E.freeTrackAbove(this.state.clips, 1, f, f + d) || 2;
+  }
+
+  addTitle(track, frame, title = {}) {
+    if (this.trackLocked(track)) { toast(`V${track} is locked`); return null; }
+    const dur = Math.round(5 * this.state.timeline.fps);
+    this.clearRange(track, frame, frame + dur);
+    const c = { id: uid(), kind: "title", track, start: frame, in: 0, dur, title: { ...DEFAULT_TITLE(), ...title }, transform: DEFAULT_TRANSFORM(), grade: G.defaultGrade(), ver: 1 };
+    this.state.clips.push(c);
+    this.state.clipId = c.id;
+    this.sel = new Set([c.id]);
+    this.inspTab = "video";
+    this.timelineChanged(true);
+    return c;
+  }
+
+  // several pool clips dropped together go one after another
+  placeMany(ids, track, frame) {
+    let f = frame;
+    this.batch = true;          // one undo step for the lot
+    try {
+      for (const id of ids) {
+        const c = this.placeMedia(id, track, f, "overwrite");
+        if (c) f = c.start + c.dur;
+      }
+    } finally { this.batch = false; }
+    this.commit();
+    if (ids.length > 1) this.setSelection(new Set(this.state.clips.filter((c) => c.track === track && c.start >= frame && c.start < f).map((c) => c.id)));
+  }
+
+  // the title's picture (redrawn when its settings change)
+  titleLayer(c) {
+    const S = this.state;
+    const scale = Math.min(1, 1280 / S.timeline.width);
+    const key = JSON.stringify([c.title, S.timeline.width, S.timeline.height]);
+    let t = this.titleCanvases.get(c.id);
+    let dynamic = false;
+    if (!t || t.key !== key) {
+      t = { canvas: (t && t.canvas) || document.createElement("canvas"), key };
+      renderTitle(t.canvas, c.title, S.timeline.width, S.timeline.height, scale);
+      this.titleCanvases.set(c.id, t);
+      dynamic = true;
+    }
+    return { el: t.canvas, dynamic };
+  }
+
+  // ---------- the Cut page's edits (they use the same operations as the Edit page) ----------
+
+  sourceId() { return this.source.mediaId || this.state.poolSel || Object.keys(this.media)[0]; }
+
+  smartInsert() {
+    const id = this.sourceId();
+    if (!id) { toast("Select a clip in the Media Pool first"); return; }
+    const at = E.nearestEdit(this.state.clips.filter((c) => c.track === 1), Math.round(this.state.playhead));
+    this.placeMedia(id, 1, at, "insert", this.source.range(id));
+    toast(`Smart Insert at ${this.tc(at)}`, 1200);
+  }
+
+  // the clip under the playhead is replaced by the source clip; what follows moves by the difference
+  rippleOverwrite() {
+    const id = this.sourceId();
+    const m = this.media[id];
+    if (!m || m.state !== "ready") { toast("Select a clip in the Media Pool first"); return; }
+    const f = Math.floor(this.state.playhead);
+    const c = this.state.clips.filter((x) => !E.isTitle(x) && f >= x.start && f < x.start + x.dur && !this.trackLocked(x.track) && this.trackState(`V${x.track}`).as !== false).sort((a, b) => a.track - b.track)[0];
+    if (!c) { this.editFromPool("append"); return; }
+    const fps = this.state.timeline.fps;
+    const r = this.source.range(id);
+    const inF = r ? Math.round(r[0] * fps) : 0;
+    const dur = r ? Math.max(1, Math.round((r[1] - r[0]) * fps)) : this.mediaFrames(m);
+    const d = dur - c.dur, end = c.start + c.dur;
+    for (const x of this.state.clips) if (x !== c && x.start >= end && !this.trackLocked(x.track)) x.start += d;
+    Object.assign(c, { media: id, in: inF, dur, ver: (c.ver || 0) + 1 });
+    this.selectClip(c.id, false);
+    this.timelineChanged(true);
+  }
+
+  // the source clip on the track above, punched in to 150 percent
+  closeUp() {
+    const id = this.sourceId();
+    if (!id) return;
+    const f = Math.round(this.state.playhead);
+    const r = this.source.range(id);
+    const dur = r ? Math.round((r[1] - r[0]) * this.state.timeline.fps) : this.mediaFrames(this.media[id] || {});
+    const t = E.freeTrackAbove(this.state.clips, 1, f, f + dur) || 2;
+    this.batch = true;
+    let c = null;
+    try { c = this.placeMedia(id, t, f, "overwrite", r); } finally { this.batch = false; }
+    if (c) { c.transform.zoom = 1.5; this.timelineChanged(true); }
+  }
+
+  placeOnTop() {
+    const id = this.sourceId();
+    if (!id) return;
+    const f = Math.round(this.state.playhead);
+    const r = this.source.range(id);
+    const dur = r ? Math.round((r[1] - r[0]) * this.state.timeline.fps) : this.mediaFrames(this.media[id] || {});
+    const top = Math.max(0, ...this.state.clips.filter((c) => c.start < f + dur && c.start + c.dur > f).map((c) => c.track));
+    const t = E.freeTrackAbove(this.state.clips, top, f, f + dur);
+    if (!t) { toast("No free track above"); return; }
+    this.placeMedia(id, t, f, "overwrite", r);
+  }
+
+  // the source clip on the track above, placed so the frame showing in the source viewer lands at the playhead
+  // (Resolve lines clips up by their source timecode; these files have none, so the source position stands in)
+  sourceOverwrite() {
+    const id = this.sourceId();
+    if (!id || this.source.mediaId !== id) { toast("Open a clip in the source viewer first (Source Clip mode)"); return; }
+    const fps = this.state.timeline.fps;
+    const r = this.source.range(id) || [0, this.source.duration()];
+    const at = Math.round((this.source.time() - r[0]) * fps);
+    const f = Math.max(0, Math.round(this.state.playhead) - at);
+    const dur = Math.round((r[1] - r[0]) * fps);
+    const t = E.freeTrackAbove(this.state.clips, 1, f, f + dur) || 2;
+    this.placeMedia(id, t, f, "overwrite", r);
+  }
+
+  // ---------- the mixer ----------
+
+  setTrack(key, prop, v, commit) {
+    const T = this.state.tracks || (this.state.tracks = {});
+    T[key] = { ...this.trackState(key), [prop]: v };
+    this.audio.apply();
+    if (prop === "mute" || prop === "solo") this.syncElements(this.playing);
+    if (commit) { this.commit(); this.fairlight.refresh(); this.tl.render(); }
+    else this.scheduleSave();
+  }
+
+  setMaster(db, commit) {
+    this.state.master = { ...(this.state.master || {}), fader: db };
+    this.audio.apply();
+    if (commit) this.commit(); else this.scheduleSave();
   }
 
   selectNode(i) {
@@ -506,20 +807,7 @@ class App {
 
   // remove what lies under [start, end) on a track (overwrite), splitting clips that straddle it
   clearRange(track, start, end, keep = null) {
-    const out = [];
-    for (const c of this.state.clips) {
-      if (c === keep || c.track !== track || c.start + c.dur <= start || c.start >= end) { out.push(c); continue; }
-      if (c.start < start) {
-        const left = { ...c, dur: start - c.start };
-        out.push(left);
-      }
-      if (c.start + c.dur > end) {
-        const k = end - c.start;
-        const right = { ...structuredCloneClip(c), id: uid(), start: end, in: c.in + k, dur: c.start + c.dur - end };
-        out.push(right);
-      }
-    }
-    this.state.clips = out;
+    this.state.clips = E.clearRange(this.state.clips, track, start, end, new Set(keep ? [keep.id] : []), (c) => this.cloneClip(c));
   }
 
   clearUnder(clip) {
@@ -528,8 +816,8 @@ class App {
 
   placeMedia(mediaId, track, frame, mode, range = null) {
     const m = this.media[mediaId];
-    if (!m || m.state !== "ready") { toast("That media is not ready yet"); return; }
-    if (m.kind === "audio") { toast("Audio-only media is not supported on the timeline yet"); return; }
+    if (!m || m.state !== "ready") { toast("That media is not ready yet"); return null; }
+    if (m.kind === "audio") { toast("Audio-only media is not supported on the timeline yet"); return null; }
     if (!this.state.clips.length && m.fps && mode !== "keep-fps") {
       // like Resolve, the first clip can set the timeline frame rate
       const near = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60].reduce((a, b) => (Math.abs(b - m.fps) < Math.abs(a - m.fps) ? b : a));
@@ -538,7 +826,7 @@ class App {
     const fpsT = this.state.timeline.fps;
     const inF = range ? Math.round(range[0] * fpsT) : 0;
     const dur = range ? Math.max(1, Math.round((range[1] - range[0]) * fpsT)) : this.mediaFrames(m);
-    if (this.trackLocked(track)) { toast(`V${track} is locked`); return; }
+    if (this.trackLocked(track)) { toast(`V${track} is locked`); return null; }
     let start = frame;
     if (mode === "append") start = this.state.clips.filter((c) => c.track === track).reduce((a, c) => Math.max(a, c.start + c.dur), 0);
     if (mode === "insert") {
@@ -550,14 +838,20 @@ class App {
     const c = this.newClip(mediaId, track, start, dur, inF);
     this.state.clips.push(c);
     this.state.clipId = c.id;
+    this.sel = new Set([c.id]);
     this.state.nodeIndex = 0;
     this.timelineChanged(true);
+    return c;
   }
 
   splitAt(clip, frame, quiet = false) {
     if (frame <= clip.start || frame >= clip.start + clip.dur) return;
     const k = frame - clip.start;
     const right = { ...structuredCloneClip(clip), id: uid(), start: frame, in: clip.in + k, dur: clip.dur - k };
+    delete right.tIn;
+    delete clip.tOut;
+    if (right.audio) right.audio = { ...right.audio, fadeIn: 0 };
+    if (clip.audio) clip.audio = { ...clip.audio, fadeOut: 0 };
     clip.dur = k;
     this.state.clips.push(right);
     if (!quiet) this.timelineChanged(true);
@@ -576,8 +870,8 @@ class App {
   deleteClip(clip, ripple) {
     if (!clip) return;
     if (this.trackLocked(clip.track)) { toast(`V${clip.track} is locked`); return; }
-    this.state.clips = this.state.clips.filter((c) => c !== clip);
-    if (ripple) for (const c of this.state.clips) if (c.start >= clip.start + clip.dur) c.start -= clip.dur;
+    this.state.clips = E.deleteGroup(this.state.clips, new Set([clip.id]), ripple, (t) => this.trackLocked(t));
+    this.sel.delete(clip.id);
     if (this.state.clipId === clip.id) this.state.clipId = null;
     this.timelineChanged(true);
   }
@@ -599,7 +893,7 @@ class App {
 
   trackState(key) {
     const T = this.state.tracks || (this.state.tracks = {});
-    return T[key] || { lock: false, off: false, as: true, mute: false, solo: false };
+    return T[key] || { lock: false, off: false, as: true, mute: false, solo: false, fader: 0, pan: 0, eq: { low: 0, mid: 0, high: 0 }, comp: false };
   }
 
   toggleTrack(key, prop) {
@@ -607,8 +901,9 @@ class App {
     const t = { ...this.trackState(key) };
     t[prop] = prop === "as" ? t.as === false : !t[prop];
     T[key] = t;
-    this.tl.render();
-    this.dtl.render();
+    this.renderTimelines();
+    this.audio.apply();
+    this.fairlight.refresh();
     this.syncElements(this.playing);
     this.draw();
     this.drawScopes();
@@ -697,11 +992,14 @@ class App {
 
   timelineChanged(commit, light = false) {
     if (light) { this.draw(); this.drawScopes(); if (commit) this.commit(); return; }
-    this.tl.render();
-    this.dtl.render();
+    this.renderTimelines();
     if (commit) {
+      if (this.selTrans && !this.clipById(this.selTrans.id)) this.selTrans = null;
+      for (const id of [...this.sel]) if (!this.clipById(id)) this.sel.delete(id);
       drawInspector(this);
       drawIndex(this);
+      this.fusion.refresh();
+      this.fairlight.refresh();
       $$("[data-tl-dur]").forEach((e) => { e.textContent = this.tc(this.endFrame()).replace(/^01/, "00"); });
       this.color.refresh();
       this.drawDeliver();
@@ -723,17 +1021,19 @@ class App {
   serialize() {
     const S = this.state;
     return {
-      version: 1, editId: S.editId, name: S.name, timeline: S.timeline, markIn: S.markIn, markOut: S.markOut,
-      deliver: S.deliver, markers: S.markers, gallery: S.gallery, tracks: S.tracks,
-      clips: S.clips.map((c) => ({ id: c.id, media: c.media, track: c.track, start: c.start, in: c.in, dur: c.dur,
-        transform: c.transform, grade: G.gradeToJSON(c.grade), ...(c.flag ? { flag: c.flag } : {}) })),
+      version: 2, editId: S.editId, name: S.name, timeline: S.timeline, markIn: S.markIn, markOut: S.markOut,
+      deliver: S.deliver, markers: S.markers, gallery: S.gallery, tracks: S.tracks, master: S.master,
+      clips: S.clips.map((c) => ({ id: c.id, ...(E.isTitle(c) ? { kind: "title", title: c.title } : { media: c.media }), track: c.track, start: c.start, in: c.in, dur: c.dur,
+        transform: c.transform, grade: G.gradeToJSON(c.grade), ...(c.flag ? { flag: c.flag } : {}),
+        ...(c.tIn ? { tIn: c.tIn } : {}), ...(c.tOut ? { tOut: c.tOut } : {}), ...(c.audio ? { audio: c.audio } : {}),
+        ...(c.fusion ? { fusion: c.fusion } : {}) })),
     };
   }
 
   async deserialize(j) {
     const S = this.state;
     const names = new Set();
-    for (const c of j.clips || []) for (const n of c.grade.nodes || []) if (n.lut) names.add(n.lut);
+    for (const c of j.clips || []) for (const n of (c.grade && c.grade.nodes) || []) if (n.lut) names.add(n.lut);
     for (const n of names) { try { await this.loadLut(n); } catch (e) { toast(`LUT ${n} is missing`); } }
     S.editId = j.editId || S.editId;
     S.name = j.name || "Untitled edit";
@@ -743,12 +1043,18 @@ class App {
     S.markers = Array.isArray(j.markers) ? j.markers : [];
     S.gallery = Array.isArray(j.gallery) ? j.gallery : [];
     S.tracks = j.tracks && typeof j.tracks === "object" ? j.tracks : {};
-    S.clips = (j.clips || []).map((c) => ({ ...c, transform: { ...DEFAULT_TRANSFORM(), ...c.transform },
-      grade: G.gradeFromJSON(c.grade, this.lutCache), ver: 1 }));
+    S.master = j.master && typeof j.master === "object" ? { fader: 0, ...j.master } : { fader: 0 };
+    // edits saved before titles, transitions, clip audio and Fusion load as they were (the new fields are optional)
+    S.clips = (j.clips || []).map((c) => ({ ...JSON.parse(JSON.stringify(c)), transform: { ...DEFAULT_TRANSFORM(), ...c.transform },
+      ...(c.kind === "title" ? { title: { ...DEFAULT_TITLE(), ...(c.title || {}) } } : {}),
+      grade: c.grade ? G.gradeFromJSON(c.grade, this.lutCache) : G.defaultGrade(), ver: 1 }));
     if (S.clipId && !this.clipById(S.clipId)) S.clipId = null;
+    for (const id of [...this.sel]) if (!this.clipById(id)) this.sel.delete(id);
+    if (this.audio) this.audio.apply();
   }
 
   commit(initial = false) {
+    if (this.batch) return;
     const snap = JSON.stringify(this.serialize());
     if (this.history.length && this.history[this.history.length - 1] === snap) return;
     this.history.push(snap);
@@ -849,6 +1155,8 @@ class App {
     this.updateTc();
     this.draw();
     this.drawScopes();
+    if (S.page === "fusion") { clearTimeout(this.fuT); this.fuT = setTimeout(() => { this.fusion.drawViewers(); this.fusion.drawKeys(); }, 60); }
+    if (S.page === "cut" && this.cut.mode === "timeline") this.cut.lower.updatePlayhead();
   }
 
   step(n) { this.pause(); this.seek(Math.round(this.state.playhead) + n); }
@@ -860,6 +1168,8 @@ class App {
 
   play(speed) {
     if (!this.state.clips.length) return;
+    this.audio.ensure();
+    if (!this.playing) this.audio.resetLoudness();
     if (speed > 0 && this.state.playhead >= this.endFrame() - 1) this.state.playhead = 0;
     this.playing = true;
     this.speed = speed;
@@ -869,6 +1179,7 @@ class App {
   }
 
   pause() {
+    if (this.cut) this.cut.fast = false;
     this.playing = false;
     this.speed = 0;
     this.state.playhead = Math.round(this.state.playhead);
@@ -914,16 +1225,35 @@ class App {
     }
   }
 
+  // what the viewer draws at a frame, bottom first: clips (with the frames transitions add), titles, Fusion comps,
+  // dip to color layers, each with its transition opacity or wipe (the same plan the render uses)
   layersAt(frame) {
-    const fps = this.state.timeline.fps;
-    return this.state.clips.filter((c) => frame >= c.start && frame < c.start + c.dur && !this.trackOff(c.track)).sort((a, b) => a.track - b.track)
-      .map((c) => {
-        const m = this.media[c.media];
-        const e = this.element(c);
-        if (!m || !e) return null;
-        return { clip: c, el: e, isVideo: e.isVideo, w: m.width || 1920, h: m.height || 1080, transform: c.transform,
-          srcTime: (c.in + (frame - c.start)) / fps };
-      }).filter(Boolean);
+    const S = this.state;
+    const fps = S.timeline.fps;
+    const out = [];
+    for (const L of this.plan().layers) {
+      if (frame < L.start || frame >= L.start + L.dur || this.trackOff(L.track)) continue;
+      const opacity = E.fadeAlpha(L.fades, frame);
+      const wipe = E.wipeAt(L.wipes, frame);
+      if (L.kind === "dip") {
+        out.push({ clip: null, el: this.viewer.solid(L.color), isVideo: false, w: S.timeline.width, h: S.timeline.height,
+          transform: DEFAULT_TRANSFORM(), opacity });
+        continue;
+      }
+      const c = L.clip;
+      if (E.isTitle(c)) {
+        const t = this.titleLayer(c);
+        out.push({ clip: c, el: t.el, dynamic: t.dynamic, isVideo: false, w: S.timeline.width, h: S.timeline.height, transform: c.transform, opacity, wipe });
+        continue;
+      }
+      const m = this.media[c.media];
+      const e = this.element(c);
+      if (!m || !e) continue;
+      const comp = hasComp(c.fusion);
+      out.push({ clip: c, el: e, isVideo: e.isVideo, w: comp ? S.timeline.width : m.width || 1920, h: comp ? S.timeline.height : m.height || 1080,
+        transform: c.transform, srcTime: (c.in + (frame - c.start)) / fps, opacity, wipe, comp, inClip: frame >= c.start && frame < c.start + c.dur });
+    }
+    return out;
   }
 
   syncElements(playing) {
@@ -939,7 +1269,8 @@ class App {
       const want = Math.min(L.srcTime, (v.duration || 1e9) - 0.001);
       if (realtime) {
         v.playbackRate = this.speed;
-        v.muted = this.speed !== 1 || this.isMuted(L.clip.track);
+        v.muted = this.speed !== 1 || this.isMuted(L.clip.track) || !L.inClip;
+        if (this.speed === 1 && !v.muted) { this.audio.attach(v, L.clip.track); this.audio.clipGain(v, L.clip, f); }
         if (Math.abs(v.currentTime - want) > 0.25) v.currentTime = want;
         if (v.paused) v.play().catch(() => {});
       } else {
@@ -986,6 +1317,7 @@ class App {
           }
           this.syncElements(true);
           this.updateTc();
+          if (this.state.page === "fusion") this.fusion.drawViewers();
         }
         this.draw();
         if (t - this.lastScope > 80) { this.lastScope = t; this.drawScopes(); }
@@ -1012,11 +1344,15 @@ class App {
   drawNow() {
     const f = Math.floor(this.state.playhead);
     const layers = this.layersAt(f).map((L) => {
+      if (!L.clip) return L;
       const lut = this.bakedFor(L.clip);
+      // a Fusion comp: the clip through its node graph, then the grade and the Edit sizing, as in Resolve
+      if (L.comp) return { ...L, el: this.fusion.output(L.clip, L.el, f), isVideo: false, dynamic: true, lut, lutKey: L.clip.id, lutVer: L.clip.ver };
       return { ...L, lut, lutKey: L.clip.id, lutVer: L.clip.ver };
     });
     this.viewer.setFormat(this.state.timeline.width, this.state.timeline.height);
     this.viewer.draw(layers, this.state.timeline.fit);
+    if (this.state.page === "fusion" && !this.playing) this.fusion.drawViewers();
     if (this.scopesDirty) { this.scopesDirty = false; this.drawScopesNow(); }
   }
 
@@ -1046,9 +1382,17 @@ class App {
     const S = this.state;
     const pages = { "2": "media", "3": "cut", "4": "edit", "5": "fusion", "6": "color", "7": "fairlight", "8": "deliver" };
     const code = e.code;
-    const src = this.activeViewer === "source" && (S.page === "edit" || S.page === "media") && this.source.mediaId;
+    const src = this.activeViewer === "source" && this.srcPage() && this.source.mediaId;
     let done = true;
-    if (k === "Escape") { hideMenu(); this.color.toggleLightbox(false); }
+    const tlPage = S.page === "edit" || S.page === "cut" || S.page === "fairlight" || S.page === "deliver";
+    if (k === "Escape") {
+      if (menuOpen()) hideMenu();
+      else if (!$("#lightbox").classList.contains("hidden")) this.color.toggleLightbox(false);
+      else { this.setSelection(new Set()); this.poolSet = new Set(); drawPools(this); }
+    }
+    else if (ctrl && (k === "a" || k === "A") && tlPage) this.selectAll();
+    else if ((code === "Comma" || code === "Period") && !ctrl && !e.altKey && tlPage) this.nudge((code === "Comma" ? -1 : 1) * (e.shiftKey ? 5 : 1));
+    else if (ctrl && (k === "t" || k === "T") && !e.shiftKey) this.transitionAtNearestEdit("dissolve");
     else if (e.shiftKey && !ctrl && !e.altKey && /^Digit[2-8]$/.test(code)) this.showPage(pages[code.slice(5)]);
     else if (ctrl && e.altKey && code === "KeyG") this.color.grabStill();
     else if (k === " ") src ? this.source.toggle() : this.togglePlay();
@@ -1087,7 +1431,8 @@ class App {
     else if ((k === "n" || k === "N") && !ctrl) this.toggleSnap();
     else if (k === "Delete" || k === "Backspace") {
       if (S.page === "color" && this.currentClip()) this.color.deleteNode();
-      else this.deleteClip(this.currentClip(), e.shiftKey);
+      else if (S.page === "fusion") this.fusion.deleteNode();
+      else this.deleteSelected(e.shiftKey);
     }
     else if (k === "F9") this.editFromPool("insert");
     else if (k === "F10") this.editFromPool("overwrite");
@@ -1243,7 +1588,7 @@ class App {
         field("Quality", fixed(`Restrict to ${Math.round((p.kbps || 16000) / 1000)} Mb/s`)));
     } else if (tab === "audio") {
       body.append(el("label", { class: "rs-check" }, el("input", { type: "checkbox", checked: true, disabled: true }), "Export Audio"),
-        field("Codec", fixed("AAC")), field("Bit rate", fixed("320 kb/s")), el("div", { class: "rs-note" }, "Clip audio renders as it plays; track mute and solo are for playback in this version."));
+        field("Codec", fixed("AAC")), field("Bit rate", fixed("320 kb/s")), el("div", { class: "rs-note" }, "The mix renders as the Fairlight mixer has it: clip volume and fades, track faders, pan, EQ, compressor, mute and solo, and the master fader. Measure Mix on the Fairlight page gives its loudness."));
     } else {
       body.append(field("File name", el("div", { class: "ro" }, `${D.fileName || S.name}.mp4`)),
         el("div", { class: "rs-note" }, "Each render gets its own folder on the connector, so a name can be reused."));
@@ -1277,11 +1622,20 @@ class App {
         luts[lutId] = text;
       }
       const nodes = c.grade.nodes.map((n) => ({ label: n.label, enabled: n.enabled, cdl: G.nodeCdl(n) }));
-      clips.push({ media: c.media, track: c.track, start: c.start, in: c.in, dur: c.dur, transform: c.transform, lut: lutId, nodes });
+      const x = { media: c.media, track: c.track, start: c.start, in: c.in, dur: c.dur, transform: c.transform, lut: lutId, nodes };
+      if (E.isTitle(c)) Object.assign(x, { kind: "title", media: null, title: c.title });
+      if (c.tIn) x.tIn = c.tIn;
+      if (c.tOut) x.tOut = c.tOut;
+      if (c.audio) x.audio = c.audio;
+      if (hasComp(c.fusion)) x.fusion = c.fusion;
+      clips.push(x);
     }
     let range = null;
     if (D.range === "inout" && (S.markIn != null || S.markOut != null)) range = [S.markIn ?? 0, S.markOut ?? this.endFrame()];
-    return { edit_id: S.editId, name: (D.fileName || S.name), preset: D.preset, engine: D.engine, timeline: S.timeline, range, luts, clips };
+    const tracks = {};
+    for (const [k, v] of Object.entries(S.tracks || {})) if (k[0] === "A") tracks[k] = { fader: v.fader || 0, pan: v.pan || 0, mute: !!v.mute, solo: !!v.solo, comp: !!v.comp, eq: v.eq || {} };
+    return { edit_id: S.editId, name: (D.fileName || S.name), preset: D.preset, engine: D.engine, timeline: S.timeline, range, luts, clips,
+      mixer: { tracks, master: { fader: (S.master || {}).fader || 0 } } };
   }
 
   async addToQueue() {
@@ -1408,7 +1762,8 @@ class App {
 }
 
 function structuredCloneClip(c) {
-  return { ...c, transform: { ...c.transform }, grade: G.gradeFromJSON(JSON.parse(JSON.stringify(G.gradeToJSON(c.grade))), Object.fromEntries(c.grade.nodes.filter((n) => n.lut).map((n) => [n.lut.name, n.lut]))), ver: (c.ver || 0) + 1, _baked: null };
+  const deep = (k) => (c[k] ? { [k]: JSON.parse(JSON.stringify(c[k])) } : {});
+  return { ...c, ...deep("title"), ...deep("tIn"), ...deep("tOut"), ...deep("audio"), ...deep("fusion"), transform: { ...c.transform }, grade: G.gradeFromJSON(JSON.parse(JSON.stringify(G.gradeToJSON(c.grade))), Object.fromEntries(c.grade.nodes.filter((n) => n.lut).map((n) => [n.lut.name, n.lut]))), ver: (c.ver || 0) + 1, _baked: null };
 }
 
 const app = new App();

@@ -96,6 +96,19 @@ export const ICONS = {
   youtube: S(`<rect x="2.5" y="6" width="19" height="12" rx="3"/><path d="M10 9.5v5l4.5-2.5z" fill="currentColor"/>`),
   custom: S(`<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 15l3-6 3 4 2-2 2 4"/>`),
   vertical: S(`<rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="M11 18.5h2"/>`),
+  // Cut page edits, transitions, titles, review (drawn for this editor)
+  title: S(`<path d="M5 6h14M12 6v13M9 19h6"/>`),
+  smartinsert: S(`<rect x="2.5" y="9" width="7" height="6" rx="1"/><rect x="14.5" y="9" width="7" height="6" rx="1"/><path d="M12 3v6M9.5 6.5L12 9l2.5-2.5"/><path d="M12 15v6" stroke-dasharray="1.5 2"/>`),
+  append: S(`<rect x="2.5" y="9" width="8" height="6" rx="1"/><rect x="12.5" y="9" width="6" height="6" rx="1" stroke-dasharray="2 1.5"/><path d="M21 9v6"/>`),
+  rippleover: S(`<rect x="2.5" y="9" width="5" height="6" rx="1"/><rect x="9" y="9" width="6" height="6" rx="1" fill="currentColor" fill-opacity=".35"/><rect x="16.5" y="9" width="5" height="6" rx="1"/><path d="M12 3v4M10 5l2 2 2-2"/>`),
+  closeup: S(`<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="11" r="3"/><path d="M7.5 19c1-3 2.5-4 4.5-4s3.5 1 4.5 4"/>`),
+  placetop: S(`<rect x="2.5" y="14" width="19" height="5" rx="1"/><rect x="7" y="6" width="10" height="5" rx="1" fill="currentColor" fill-opacity=".35"/><path d="M12 2.5v2"/>`),
+  srcover: S(`<rect x="2.5" y="14" width="19" height="5" rx="1"/><rect x="5" y="6" width="9" height="5" rx="1"/><path d="M18 5v7M16 10l2 2 2-2"/>`),
+  dissolve: S(`<path d="M3 18L21 6"/><path d="M3 6h7l11 12h-7z" fill="currentColor" fill-opacity=".25"/>`),
+  dip: S(`<path d="M3 6l9 12 9-12"/><path d="M8 18h8" />`),
+  wipe: S(`<rect x="3" y="5" width="18" height="14" rx="1.5"/><path d="M12 5v14"/><path d="M12 5h9v14h-9z" fill="currentColor" fill-opacity=".3"/>`),
+  fastreview: S(`<path d="M3 6l8 6-8 6zM12 6l8 6-8 6z"/>`),
+  node: S(`<rect x="3" y="8" width="8" height="8" rx="2"/><path d="M11 12h4"/><circle cx="18" cy="12" r="3"/>`),
 };
 
 export function icon(name) {

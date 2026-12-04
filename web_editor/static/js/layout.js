@@ -9,6 +9,9 @@ const DEFAULT_PANELS = {
   "edit.pool": true, "edit.fx": false, "edit.index": false, "edit.sound": false, "edit.inspector": true,
   "color.gallery": true, "color.luts": false, "color.pool": false, "color.clips": true, "color.nodes": true,
   "deliver.settings": true, "deliver.queue": true,
+  "cut.pool": true, "edit.mixer": false,
+  "fusion.lib": false, "fusion.viewer2": true, "fusion.nodes": true, "fusion.keys": true, "fusion.inspector": true,
+  "fairlight.meters": true, "fairlight.inspector": true, "fairlight.mixer": true,
 };
 
 function visibleSibling(s, dir) {

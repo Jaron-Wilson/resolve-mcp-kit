@@ -6,6 +6,16 @@ Two ways in:
     job waits (engine "resolve") or falls back to ffmpeg (engine "auto").
   - Resolve is not running: start it headless (-nogui), render, and quit it after IDLE_QUIT_S without jobs.
 
+What the scripting API cannot build is pre-rendered with ffmpeg from the same edit list and laid on top, so the
+Resolve render matches the browser and the ffmpeg fallback:
+  - transitions, titles and Fusion comps: Resolve 21's API has no call to add a transition, its title and Fusion
+    calls insert at the playhead on a track it picks and cannot set keyframes, so each window where one of them
+    changes the picture is rendered (all tracks, graded with the same LUTs) to ProRes 422 HQ and placed on a video
+    track above the edit ("patches");
+  - the audio mix (clip gain, fades, faders, pan, EQ, compressor, mute, solo, master): the API has no audio mixer
+    calls, so when any of these differ from their defaults the mix is rendered to a WAV, placed on a new audio track
+    and the clip audio tracks are disabled (SetTrackEnable). If that call is missing the job goes to ffmpeg.
+
 Our work only ever happens in projects named "WebEditor <edit id>" inside the project folder PROJECT_FOLDER, with the
 media in a "Media" bin. Each clip's grade arrives as one baked LUT (the browser's node chain, the exact render) and,
 when the API allows more nodes, each browser node's primaries as a CDL on its own disabled node so the grade can be
@@ -18,8 +28,8 @@ import sys
 import threading
 import time
 
-from . import config
-from .edit import PRESETS, in_range
+from . import config, fx
+from .edit import PRESETS, has_mix, in_range
 
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -404,6 +414,64 @@ def _append(mp, tl, it, c, item, fps, log, state):
     return None
 
 
+def _ffmpeg_piece(job, rng, output, lut_paths, path, log):
+    from . import ffmpeg_render
+    piece = dict(job, range=rng, output=output)
+    ffmpeg_render.render(piece, lut_paths, path)
+    return path
+
+
+def _patches(p, mp, tl, job, clips, lut_paths, out_dir, progress, log):
+    """Windows with transitions, titles or Fusion comps, rendered by ffmpeg and laid on a track above the edit."""
+    layers, notes = fx.plan(job["clips"], job["timeline"]["fps"])
+    for n in notes:
+        log("  " + n)
+    wins = fx.windows(fx.cut(layers, job["range"]))
+    if not wins:
+        return []
+    a0 = job["range"][0]
+    d = os.path.join(out_dir, "patches")
+    os.makedirs(d, exist_ok=True)
+    paths = []
+    for i, (a, b) in enumerate(wins):
+        progress(12 + 6 * i / len(wins), f"pre-rendering {len(wins)} transition, title and Fusion windows with ffmpeg")
+        paths.append(_ffmpeg_piece(job, [a0 + a, a0 + b], "patch", lut_paths,
+                                   os.path.join(d, f"patch-{a0 + a:07d}-{a0 + b:07d}.mov"), log))
+    items = _import(mp, paths, log)
+    top = max([c["track"] for c in clips] + [tl.GetTrackCount("video") or 1]) + 1
+    while (tl.GetTrackCount("video") or 0) < top:
+        tl.AddTrack("video")
+    for (a, b), path in zip(wins, paths):
+        got = mp.AppendToTimeline([{"mediaPoolItem": items[path], "startFrame": 0, "endFrame": b - a - 1,
+                                    "trackIndex": top, "recordFrame": tl.GetStartFrame() + a, "mediaType": 1}])
+        if not got:
+            raise RuntimeError(f"Resolve would not place the pre-rendered window {a} to {b}")
+    log(f"pre-rendered {len(wins)} window(s) with ffmpeg on V{top}: " + ", ".join(f"{a}-{b}" for a, b in wins))
+    return wins
+
+
+def _audio_mix(p, mp, tl, job, lut_paths, out_dir, progress, log):
+    """The ffmpeg mix on its own audio track, the clip audio tracks off, when the mix is more than clip audio."""
+    if not has_mix(job):
+        return None
+    progress(18, "mixing the audio with ffmpeg")
+    path = _ffmpeg_piece(job, job["range"], "wav", lut_paths, os.path.join(out_dir, "mix.wav"), log)
+    n = tl.GetTrackCount("audio") or 0
+    if not hasattr(tl, "SetTrackEnable"):
+        raise RuntimeError("this Resolve has no SetTrackEnable, so the audio mix cannot replace the clip audio")
+    for i in range(1, n + 1):
+        if not tl.SetTrackEnable("audio", i, False):
+            raise RuntimeError(f"Resolve would not disable audio track {i} for the mix")
+    tl.AddTrack("audio", "stereo")
+    item = _import(mp, [path], log)[path]
+    got = mp.AppendToTimeline([{"mediaPoolItem": item, "trackIndex": n + 1, "recordFrame": tl.GetStartFrame(),
+                                "mediaType": 2}])
+    if not got:
+        raise RuntimeError("Resolve would not place the audio mix")
+    log(f"audio: the ffmpeg mix on A{n + 1}, clip audio tracks A1 to A{n} disabled")
+    return path
+
+
 def render(job, out_dir, progress, log, output=None):
     """Build the edit in Resolve and render it. output: None for the preset's H.264 mp4, or a dict
     {"format": "tif", "codec": "...", "ext": "tif"} for stills (the color check). Returns the output path."""
@@ -434,7 +502,7 @@ def _render(S, job, out_dir, progress, log, output):
     _set(p, "timelineInputResMismatchBehavior", "scaleToCrop" if tl_cfg["fit"] == "fill" else "scaleToFit", log)
     progress(5, "importing media")
     clips = in_range(job["clips"], job["range"])
-    paths = list(dict.fromkeys(c["item"]["path"] for c in clips))
+    paths = list(dict.fromkeys(c["item"]["path"] for c in clips if not c.get("title")))
     items = _import(p.GetMediaPool(), paths, log)
     mp = p.GetMediaPool()
     # each render builds a fresh timeline; older ones in our project go
@@ -458,6 +526,8 @@ def _render(S, job, out_dir, progress, log, output):
     state = {}
     notes = []
     for c in sorted(clips, key=lambda c: (c["track"], c["start"])):
+        if c.get("title"):
+            continue
         it = _append(mp, tl, items[c["item"]["path"]], c, c["item"], fps, log, state)
         if it is None:
             raise RuntimeError(f"{c['item']['name']} did not go onto the timeline")
@@ -470,6 +540,8 @@ def _render(S, job, out_dir, progress, log, output):
                 log(f"  Resolve refused {k}={v} on {c['item']['name']}")
         notes.append(_apply_color(it, c, lut_paths, log))
     log("color: " + "; ".join(notes))
+    _patches(p, mp, tl, job, clips, lut_paths, out_dir, progress, log)
+    _audio_mix(p, mp, tl, job, lut_paths, out_dir, progress, log)
     r.GetProjectManager().SaveProject()
     progress(20, "rendering in DaVinci Resolve")
     if p.IsRenderingInProgress():
