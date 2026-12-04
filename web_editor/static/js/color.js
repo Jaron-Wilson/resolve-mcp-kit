@@ -600,7 +600,7 @@ export class ColorPage {
       const card = el("div", { class: `cs${c.id === this.app.state.clipId ? " sel" : ""}`, title: m ? m.name : "" },
         el("div", { class: "cst" }, el("b", {}, String(i + 1).padStart(2, "0")), el("span", {}, this.app.tc(c.start)), el("span", {}, `V${c.track}`)),
         m && m.thumb_url ? el("img", { src: m.thumb_url, draggable: "false" }) : el("div", { class: "noimg" }),
-        el("div", { class: "csl" }, el("span", {}, m ? (m.kind === "still" ? "Still" : "H.264") : ""), el("span", { class: "graded" }, graded ? "graded" : "")));
+        el("div", { class: "csl" }, el("span", {}, m ? (m.kind === "still" ? "Still" : "H.264") : c.kind === "title" ? "Title" : ""), el("span", { class: "graded" }, graded ? "graded" : "")));
       card.addEventListener("click", () => this.app.selectClip(c.id, true));
       root.append(card);
     });

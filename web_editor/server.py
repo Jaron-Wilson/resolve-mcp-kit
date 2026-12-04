@@ -289,6 +289,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, "saved": body["saved"]})
         if a == ["render"]:
             return self._send(200, {"ok": True, "job": jobs().submit(self._json_body())})
+        if a == ["loudness"]:
+            from . import edit, ffmpeg_render
+            job = edit.check(self._json_body(), media.get)
+            for c in job["clips"]:
+                c["item"] = {"kind": "title", "name": "Title"} if c.get("title") else media.get(c["media"])
+            return self._send(200, {"ok": True, "loudness": ffmpeg_render.measure(job)})
         if len(a) == 3 and a[0] == "jobs" and a[2] == "cancel":
             return self._send(200, {"ok": jobs().cancel(a[1])})
         if a == ["resolve", "quit"]:

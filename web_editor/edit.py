@@ -11,6 +11,17 @@
                 "nodes": [{"label": "", "enabled": true, "cdl": {"slope": [..], "offset": [..], "power": [..],
                                                                   "sat": 1.0}}]}]}
 
+Optional (edits saved before these existed load and render as before):
+     clip "kind": "title" with "title": {"text", "font": sans|serif|mono, "bold", "size" (px at timeline size), "color",
+                  "x", "y" (center, fractions of the frame), "bg" (box color or null), "bgOpacity", "fadeIn",
+                  "fadeOut" (frames)} and no media
+     clip "tIn" / "tOut": {"kind": dissolve|dip|wipe, "dur": frames, "color" (dip), "dir": left|right|up|down (wipe)}
+     clip "audio": {"gain": dB, "fadeIn": frames, "fadeOut": frames}
+     clip "fusion": {"nodes": [{"id", "type", "inputs": {port: node id}, "params": {..}, "keys": {param: [[frame, v]]}}]}
+     "mixer": {"tracks": {"A1": {"fader": dB, "pan": -1..1, "mute", "solo", "eq": {"low", "mid", "high"} dB,
+                                 "comp": bool}}, "master": {"fader": dB}}
+(see fx.py for what each does in the render).
+
 "in" is the offset into the source in timeline frames (source seconds = in / fps). Track 1 is V1, the bottom
 track; higher tracks cover lower ones. Transforms mean what they mean in Resolve's Inspector: zoom about the center
 on top of the timeline's fit (scale to fit, or scale to fill with crop), pan and tilt in timeline pixels (tilt up is
@@ -19,6 +30,8 @@ positive), rotation in degrees, crops in source pixels that hide edges without m
 
 import hashlib
 import re
+
+from . import fx
 
 PRESETS = {
     "youtube-1080p": {"label": "YouTube 1080p", "width": 1920, "height": 1080, "kbps": 16000},
@@ -42,6 +55,115 @@ def _num(v, lo, hi, name):
     if not (lo <= x <= hi):
         raise ValueError(f"{name} is out of range")
     return x
+
+
+HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
+NODE_ID = re.compile(r"^[A-Za-z0-9_]{1,24}$")
+
+
+def _color(v, default):
+    return v.lower() if isinstance(v, str) and HEX.match(v) else default
+
+
+def _frames(v, hi, name):
+    return int(_num(v or 0, 0, hi, name))
+
+
+def _transition(t, name):
+    if not t:
+        return None
+    if not isinstance(t, dict) or t.get("kind") not in fx.TRANSITION_KINDS:
+        raise ValueError(f"{name}: unknown transition")
+    return {"kind": t["kind"], "dur": max(1, _frames(t.get("dur", 30), 3600, name)),
+            "color": _color(t.get("color"), "#000000"),
+            "dir": t.get("dir") if t.get("dir") in fx.WIPE_DIRS else "left"}
+
+
+def _title(t, dur):
+    if not isinstance(t, dict):
+        raise ValueError("a title has no settings")
+    text = str(t.get("text") or "")[:500].replace("\r", "")
+    return {"text": text or " ", "font": t.get("font") if t.get("font") in fx.FONTS else "sans",
+            "bold": bool(t.get("bold", True)), "size": _num(t.get("size", 96), 4, 2000, "title size"),
+            "color": _color(t.get("color"), "#ffffff"), "x": _num(t.get("x", 0.5), -2, 3, "title x"),
+            "y": _num(t.get("y", 0.5), -2, 3, "title y"),
+            "bg": _color(t.get("bg"), None) if t.get("bg") else None,
+            "bgOpacity": _num(t.get("bgOpacity", 0.6), 0, 1, "title background opacity"),
+            "fadeIn": min(dur, _frames(t.get("fadeIn"), 100_000, "fade in")),
+            "fadeOut": min(dur, _frames(t.get("fadeOut"), 100_000, "fade out"))}
+
+
+def _audio(a, dur):
+    if not a:
+        return None
+    out = {"gain": _num(a.get("gain", 0), -96, 24, "clip gain"),
+           "fadeIn": min(dur, _frames(a.get("fadeIn"), 1_000_000, "audio fade in")),
+           "fadeOut": min(dur, _frames(a.get("fadeOut"), 1_000_000, "audio fade out"))}
+    return None if out == {"gain": 0, "fadeIn": 0, "fadeOut": 0} else out
+
+
+def check_fusion(comp):
+    """A clean Fusion comp, or None when there is none."""
+    if not comp:
+        return None
+    nodes_in = comp.get("nodes") if isinstance(comp, dict) else None
+    if not isinstance(nodes_in, list) or not nodes_in:
+        return None
+    if len(nodes_in) > 64:
+        raise ValueError("a Fusion comp has too many nodes")
+    nodes = []
+    seen = set()
+    for n in nodes_in:
+        nid, typ = str(n.get("id") or ""), n.get("type")
+        if not NODE_ID.match(nid) or nid in seen or typ not in fx.NODE_TYPES:
+            raise ValueError("a Fusion node has a bad id or type")
+        seen.add(nid)
+        p_in = n.get("params") or {}
+        params = {}
+        for k, (d, lo, hi) in fx.NODE_PARAMS.get(typ, {}).items():
+            params[k] = _num(p_in.get(k, d), lo, hi, f"{typ} {k}")
+        for k, d in fx.NODE_STR.get(typ, {}).items():
+            v = p_in.get(k, d)
+            if k == "color":
+                v = _color(v, d)
+            elif k == "font":
+                v = v if v in fx.FONTS else "sans"
+            else:
+                v = (str(v or "")[:500].replace("\r", "")) or " "
+            params[k] = v
+        for k, d in fx.NODE_BOOL.get(typ, {}).items():
+            params[k] = bool(p_in.get(k, d))
+        keys = {}
+        for k, ks in (n.get("keys") or {}).items():
+            if k not in fx.KEYABLE.get(typ, ()) or not isinstance(ks, list):
+                continue
+            lo, hi = fx.NODE_PARAMS[typ][k][1:]
+            keys[k] = sorted([[int(_num(f, 0, 10_000_000, "keyframe")), _num(v, lo, hi, f"{typ} {k}")]
+                              for f, v in ks[:200]], key=lambda x: x[0])
+        inputs = {}
+        for port in fx.NODE_INPUTS[typ]:
+            src = (n.get("inputs") or {}).get(port)
+            if src:
+                inputs[port] = str(src)
+        nodes.append({"id": nid, "type": typ, "inputs": inputs, "params": params, "keys": keys,
+                      "x": float(n.get("x") or 0), "y": float(n.get("y") or 0)})
+    out = {"nodes": nodes}
+    fx.comp_order(out)                 # raises on a loop or a missing MediaOut
+    return out
+
+
+def _mixer(m):
+    m = m if isinstance(m, dict) else {}
+    tracks = {}
+    for k, t in (m.get("tracks") or {}).items():
+        if not re.match(r"^A[1-8]$", str(k)) or not isinstance(t, dict):
+            continue
+        eq = t.get("eq") or {}
+        tracks[k] = {"fader": _num(t.get("fader", 0), -96, 12, "fader"), "pan": _num(t.get("pan", 0), -1, 1, "pan"),
+                     "mute": bool(t.get("mute")), "solo": bool(t.get("solo")), "comp": bool(t.get("comp")),
+                     "eq": {b: _num(eq.get(b, 0), -24, 24, "EQ") for b in fx.EQ_BANDS}}
+    master = {"fader": _num((m.get("master") or {}).get("fader", 0), -96, 12, "master fader")}
+    return {"tracks": tracks, "master": master}
 
 
 def check(req, media_lookup):
@@ -73,14 +195,15 @@ def check(req, media_lookup):
     if len(raw) > MAX_CLIPS:
         raise ValueError("too many clips")
     for i, c in enumerate(raw):
-        item = media_lookup(str(c.get("media")))
-        if not item:
+        is_title = c.get("kind") == "title"
+        item = None if is_title else media_lookup(str(c.get("media")))
+        if not item and not is_title:
             raise ValueError(f"clip {i + 1}: unknown media")
-        if item.get("kind") == "audio":
+        if item and item.get("kind") == "audio":
             continue
         start = int(_num(c.get("start", 0), 0, 10_000_000, "start"))
         dur = int(_num(c.get("dur", 0), 1, 10_000_000, "dur"))
-        cin = int(_num(c.get("in", 0), 0, 10_000_000, "in"))
+        cin = 0 if is_title else int(_num(c.get("in", 0), 0, 10_000_000, "in"))
         tr = dict(TRANSFORM_KEYS)
         for k, d in TRANSFORM_KEYS.items():
             v = (c.get("transform") or {}).get(k, d)
@@ -95,8 +218,22 @@ def check(req, media_lookup):
             nodes.append({"label": str(n.get("label") or "")[:40], "enabled": bool(n.get("enabled", True)),
                           "cdl": {k: [float(x) for x in (cdl.get(k) or [1 if k != "offset" else 0] * 3)][:3]
                                   for k in ("slope", "offset", "power")} | {"sat": float(cdl.get("sat", 1.0))}})
-        clips.append({"media": item["id"], "track": int(_num(c.get("track", 1), 1, 8, "track")), "start": start,
-                      "in": cin, "dur": dur, "transform": tr, "lut": lut, "nodes": nodes})
+        clip = {"media": item["id"] if item else None, "track": int(_num(c.get("track", 1), 1, 8, "track")),
+                "start": start, "in": cin, "dur": dur, "transform": tr, "lut": lut, "nodes": nodes}
+        if is_title:
+            clip["kind"] = "title"
+            clip["title"] = _title(c.get("title"), dur)
+        for k in ("tIn", "tOut"):
+            t = _transition(c.get(k), f"clip {i + 1}")
+            if t:
+                clip[k] = t
+        a = None if is_title else _audio(c.get("audio"), dur)
+        if a:
+            clip["audio"] = a
+        comp = check_fusion(c.get("fusion"))
+        if comp and fx.has_comp(comp):
+            clip["fusion"] = comp
+        clips.append(clip)
     if not clips:
         raise ValueError("the timeline has no video")
     end = max(c["start"] + c["dur"] for c in clips)
@@ -105,8 +242,21 @@ def check(req, media_lookup):
         a, b = int(_num(rng[0], 0, end, "range")), int(_num(rng[1], 0, end, "range"))
         rng = [a, b] if b > a else None
     output = "still" if req.get("output") == "still" else "video"     # still: the first frame, 16-bit (color check)
+    output = req.get("output") if req.get("output") in ("still", "patch", "audio") else output
     return {"edit_id": edit_id, "name": name, "preset": preset, "engine": engine, "timeline": timeline,
-            "range": rng or [0, end], "luts": luts, "clips": clips, "output": output}
+            "range": rng or [0, end], "luts": luts, "clips": clips, "output": output, "mixer": _mixer(req.get("mixer"))}
+
+
+def has_mix(job):
+    """True when the audio is more than the clips at their own level (the Resolve side then takes the ffmpeg mix)."""
+    m = job.get("mixer") or {}
+    if abs((m.get("master") or {}).get("fader", 0)) > 1e-9:
+        return True
+    for t in (m.get("tracks") or {}).values():
+        if t["mute"] or t["solo"] or t["comp"] or abs(t["fader"]) > 1e-9 or abs(t["pan"]) > 1e-9 \
+                or any(abs(v) > 1e-9 for v in t["eq"].values()):
+            return True
+    return any(c.get("audio") for c in job["clips"])
 
 
 def in_range(clips, rng):
@@ -119,6 +269,7 @@ def in_range(clips, rng):
             continue
         cut_in = max(0, a - s)
         n = dict(c)
+        n["_orig"] = c.get("_orig", c)
         n["start"] = max(s, a) - a
         n["in"] = c["in"] + cut_in
         n["dur"] = min(e, b) - max(s, a)

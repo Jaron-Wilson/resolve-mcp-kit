@@ -111,7 +111,7 @@ class Jobs:
 
         # the originals, by media id, for the renderers
         for c in job["clips"]:
-            c["item"] = media.get(c["media"])
+            c["item"] = {"kind": "title", "name": "Title"} if c.get("title") else media.get(c["media"])
         def wait(gpus):
             """Wait while the computer is busy; False when cancelled."""
             while True:

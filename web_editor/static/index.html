@@ -26,21 +26,21 @@
   <div id="toolbar">
     <div class="tb-side tb-l">
       <span class="tgroup" data-for="media"><button class="ptog" data-toggle="media.storage"><i data-icon="bin"></i>Media Storage</button></span>
-      <span class="tgroup" data-for="cut"><button class="ptog" disabled title="Coming with the Cut page"><i data-icon="pool"></i>Media Pool</button><button class="ptog" disabled title="Coming with the Cut page"><i data-icon="clips"></i>Sync Bin</button><button class="ptog" disabled title="Coming with the Cut page"><i data-icon="effects"></i>Transitions</button><button class="ptog" disabled title="Coming with the Cut page"><i data-icon="index"></i>Titles</button></span>
+      <span class="tgroup" data-for="cut"><button class="ptog" data-toggle="cut.pool"><i data-icon="pool"></i>Media Pool</button><button class="ptog" disabled title="Sync Bin needs timecode or audio sync; coming"><i data-icon="clips"></i>Sync Bin</button><button class="ptog" data-cut="dissolve" title="Cross Dissolve at the edit nearest the playhead (Ctrl+T)"><i data-icon="effects"></i>Transitions</button><button class="ptog" data-cut="title" title="Add a Text title at the playhead"><i data-icon="title"></i>Titles</button></span>
       <span class="tgroup" data-for="edit"><button class="ptog" data-toggle="edit.pool"><i data-icon="pool"></i>Media Pool</button><button class="ptog" data-toggle="edit.fx"><i data-icon="effects"></i>Effects</button><button class="ptog" data-toggle="edit.index"><i data-icon="index"></i>Edit Index</button><button class="ptog" data-toggle="edit.sound"><i data-icon="sound"></i>Sound Library</button></span>
-      <span class="tgroup" data-for="fusion"><button class="ptog" disabled title="Coming with the Fusion page"><i data-icon="pool"></i>Media Pool</button><button class="ptog" disabled title="Coming with the Fusion page"><i data-icon="effects"></i>Effects</button><button class="ptog" disabled title="Coming with the Fusion page"><i data-icon="clips"></i>Clips</button><button class="ptog" disabled title="Coming with the Fusion page"><i data-icon="nodes"></i>Nodes</button></span>
+      <span class="tgroup" data-for="fusion"><button class="ptog" data-toggle="fusion.lib"><i data-icon="effects"></i>Effects</button><button class="ptog" data-toggle="fusion.viewer2"><i data-icon="clips"></i>Viewer 2</button><button class="ptog" data-toggle="fusion.nodes"><i data-icon="nodes"></i>Nodes</button></span>
       <span class="tgroup" data-for="color"><button class="ptog" data-toggle="color.gallery"><i data-icon="gallery"></i>Gallery</button><button class="ptog" data-toggle="color.luts"><i data-icon="luts"></i>LUTs</button><button class="ptog" data-toggle="color.pool"><i data-icon="pool"></i>Media Pool</button><button class="ptog" data-toggle="color.clips"><i data-icon="clips"></i>Clips</button></span>
-      <span class="tgroup" data-for="fairlight"><button class="ptog" disabled title="Coming with the Fairlight page"><i data-icon="pool"></i>Media Pool</button><button class="ptog" disabled title="Coming with the Fairlight page"><i data-icon="effects"></i>Effects</button><button class="ptog" disabled title="Coming with the Fairlight page"><i data-icon="index"></i>Index</button><button class="ptog" disabled title="Coming with the Fairlight page"><i data-icon="sound"></i>Sound Library</button></span>
+      <span class="tgroup" data-for="fairlight"><button class="ptog" disabled title="Coming"><i data-icon="pool"></i>Media Pool</button><button class="ptog" disabled title="Coming"><i data-icon="sound"></i>Sound Library</button></span>
       <span class="tgroup" data-for="deliver"><button class="ptog" data-toggle="deliver.settings"><i data-icon="render"></i>Render Settings</button></span>
     </div>
     <div class="tb-c"><input id="edit-name" spellcheck="false" value="Untitled edit" title="Edit name (click to rename)"><span id="save-state"></span></div>
     <div class="tb-side tb-r">
       <span class="tgroup" data-for="media"><button class="ptog" data-toggle="media.meta"><i data-icon="metadata"></i>Metadata</button></span>
-      <span class="tgroup" data-for="cut"><button class="ptog" disabled title="Coming with the Cut page"><i data-icon="metadata"></i>Metadata</button><button class="ptog" disabled title="Coming with the Cut page"><i data-icon="inspector"></i>Inspector</button></span>
-      <span class="tgroup" data-for="edit"><button class="ptog" disabled title="The audio mixer is coming in a later version"><i data-icon="mixer"></i>Mixer</button><button class="ptog" data-toggle="edit.inspector"><i data-icon="inspector"></i>Inspector</button></span>
-      <span class="tgroup" data-for="fusion"><button class="ptog" disabled title="Coming with the Fusion page"><i data-icon="keyframes"></i>Keyframes</button><button class="ptog" disabled title="Coming with the Fusion page"><i data-icon="inspector"></i>Inspector</button></span>
+      <span class="tgroup" data-for="cut"><button class="ptog" data-cut="fast-review" title="Fast Review: play through the edit faster"><i data-icon="fastreview"></i>Fast Review</button></span>
+      <span class="tgroup" data-for="edit"><button class="ptog" data-toggle="edit.mixer"><i data-icon="mixer"></i>Mixer</button><button class="ptog" data-toggle="edit.inspector"><i data-icon="inspector"></i>Inspector</button></span>
+      <span class="tgroup" data-for="fusion"><button class="ptog" data-toggle="fusion.keys"><i data-icon="keyframes"></i>Keyframes</button><button class="ptog" data-toggle="fusion.inspector"><i data-icon="inspector"></i>Inspector</button></span>
       <span class="tgroup" data-for="color"><button class="ptog" data-toggle="color.nodes"><i data-icon="nodes"></i>Nodes</button><button class="ptog" data-act="lightbox" id="lightbox-btn"><i data-icon="lightbox"></i>Lightbox</button></span>
-      <span class="tgroup" data-for="fairlight"><button class="ptog" disabled title="Coming with the Fairlight page"><i data-icon="mixer"></i>Mixer</button><button class="ptog" disabled title="Coming with the Fairlight page"><i data-icon="scopes"></i>Meters</button><button class="ptog" disabled title="Coming with the Fairlight page"><i data-icon="inspector"></i>Inspector</button></span>
+      <span class="tgroup" data-for="fairlight"><button class="ptog" data-toggle="fairlight.mixer"><i data-icon="mixer"></i>Mixer</button><button class="ptog" data-toggle="fairlight.meters"><i data-icon="scopes"></i>Meters</button><button class="ptog" data-toggle="fairlight.inspector"><i data-icon="inspector"></i>Inspector</button></span>
       <span class="tgroup" data-for="deliver"><button class="ptog" data-toggle="deliver.queue"><i data-icon="queue"></i>Render Queue</button></span>
     </div>
   </div>
@@ -71,14 +71,34 @@
       <div class="panel grow" data-pool-panel="media" data-view="grid"></div>
     </section>
 
-    <!-- CUT (placeholder layout) -->
-    <section class="page col ghost-page" data-page="cut">
-      <div class="area row" style="flex-basis:55%">
-        <div class="panel ghost" style="flex-basis:30%"><div class="ph"><span>Media Pool</span></div></div>
-        <div class="panel ghost grow"><div class="ph"><span>Viewer</span></div><div class="ghost-viewer"></div></div>
+    <!-- CUT: one viewer (Source Clip, Source Tape, Timeline), the pool, the edit buttons, two timelines -->
+    <section class="page col" data-page="cut">
+      <div class="area row" data-size="cut.top" style="flex-basis:56%">
+        <div class="panel" data-panel="cut.pool" data-pool-panel="cut" data-view="grid" data-size="cut.pool" style="flex-basis:28%"></div>
+        <div class="split" data-resize="prev"></div>
+        <div class="col grow cut-view">
+          <div class="cut-modes"><span class="seg"><button data-cut-mode="source" title="Source Clip: the clip selected in the Media Pool">Source Clip</button><button data-cut-mode="tape" title="Source Tape: every clip in the pool one after another">Source Tape</button><button data-cut-mode="timeline" class="on" title="Timeline">Timeline</button></span></div>
+          <div id="cut-tape" class="cut-tape hidden" title="Source Tape: drag to scrub through every clip"></div>
+          <div id="cut-src-slot" class="source-slot grow hidden" data-source-slot="cut"></div>
+          <div class="panel viewer-panel grow" data-viewer="cut">
+            <div class="vhead"><span class="vzoom">Fit</span><span class="vtitle" data-tl-name>Timeline</span><span class="tc dur" data-tl-dur></span><span class="tc big" data-tc></span></div>
+            <div class="viewer-slot"></div>
+            <div class="vscrub" data-vscrub="cut"><i class="vin"></i><i class="vph"></i></div>
+            <div class="transport" data-transport></div>
+          </div>
+        </div>
       </div>
-      <div class="panel ghost grow"><div class="ph"><span>Upper timeline</span></div><div class="ghost-tracks"><i></i><i></i></div><div class="ph"><span>Lower timeline</span></div><div class="ghost-tracks"><i></i><i></i><i></i></div></div>
-      <div class="coming-card"><div data-icon="cut"></div><h3>The Cut page is coming</h3><p>Everything it would do works on the Edit page today: insert, overwrite, append, blade and trim.</p><button data-goto="edit">Go to the Edit page (Shift+4)</button></div>
+      <div class="split" data-resize="prev"></div>
+      <div class="panel grow cut-tl">
+        <div class="tl-toolbar cut-tools">
+          <span class="tools"><button data-cut="smart-insert" data-icon2="smartinsert" title="Smart Insert: insert the source at the edit point nearest the playhead"></button><button data-cut="append" data-icon2="append" title="Append to the end of the timeline"></button><button data-cut="ripple-overwrite" data-icon2="rippleover" title="Ripple Overwrite: replace the clip under the playhead, moving what follows"></button><button data-cut="close-up" data-icon2="closeup" title="Close Up: the source on the track above, punched in to 150 percent"></button><button data-cut="place-top" data-icon2="placetop" title="Place on Top: the source on the first free track above at the playhead"></button><button data-cut="source-overwrite" data-icon2="srcover" title="Source Overwrite: the source on the track above, lined up so the frame in the source viewer lands at the playhead"></button></span>
+          <span class="tools"><button data-cut="split" data-icon2="split" title="Split at the playhead (Ctrl+B)"></button><button data-cut="dissolve" data-icon2="dissolve" title="Cross Dissolve at the nearest edit (Ctrl+T)"></button><button data-cut="dip" data-icon2="dip" title="Dip to Color at the nearest edit"></button><button data-cut="wipe" data-icon2="wipe" title="Wipe at the nearest edit"></button><button data-cut="title" data-icon2="title" title="Text title at the playhead"></button></span>
+          <span class="tools"><button data-cut="fast-review" data-icon2="fastreview" class="txt" title="Fast Review: play through the edit faster">Fast Review</button></span>
+          <span class="tl-zoom"><input type="range" min="0" max="100" value="62" id="cut-zoom" title="Lower timeline zoom"></span>
+        </div>
+        <div id="cut-upper" class="cut-upper"></div>
+        <div id="cut-lower" class="grow"></div>
+      </div>
     </section>
 
     <!-- EDIT -->
@@ -99,6 +119,8 @@
           <div class="vscrub" data-vscrub="timeline"><i class="vin"></i><i class="vph"></i></div>
           <div class="transport" data-transport></div>
         </div>
+        <div class="split" data-resize="next"></div>
+        <div class="panel mixer-panel" data-panel="edit.mixer" data-size="edit.mixer" style="flex-basis:17%"><div class="ph"><span>Mixer</span></div><div class="mixer" data-mixer></div></div>
         <div class="split" data-resize="next"></div>
         <div class="panel inspector-panel" data-panel="edit.inspector" data-size="edit.insp" style="flex-basis:21%">
           <div class="ph tabs" id="insp-tabs"><button data-itab="video" class="on">Video</button><button data-itab="audio">Audio</button><button data-itab="effect">Effect</button><button data-itab="transition">Transition</button><button data-itab="file">File</button></div>
@@ -121,17 +143,22 @@
       </div>
     </section>
 
-    <!-- FUSION (placeholder layout) -->
-    <section class="page col ghost-page" data-page="fusion">
-      <div class="area row" style="flex-basis:55%">
-        <div class="panel ghost grow"><div class="ph"><span>Viewer 1</span></div><div class="ghost-viewer"></div></div>
-        <div class="panel ghost grow"><div class="ph"><span>Viewer 2</span></div><div class="ghost-viewer"></div></div>
+    <!-- FUSION: two viewers, the clip's time ruler with keyframes, the node editor and the inspector -->
+    <section class="page col" data-page="fusion">
+      <div class="area row" data-size="fusion.top" style="flex-basis:50%">
+        <div class="panel grow fu-vpanel"><div class="vhead"><span class="vzoom">Viewer 1</span><span class="vtitle vlabel">MediaOut</span><span class="tc big" id="fu-tc"></span></div><div class="fu-vbox"><canvas id="fu-view1"></canvas></div><div class="transport" data-transport></div></div>
+        <div class="split" data-resize="next"></div>
+        <div class="panel fu-vpanel" data-panel="fusion.viewer2" data-size="fusion.v2" style="flex-basis:40%"><div class="vhead"><span class="vzoom">Viewer 2</span><span class="vtitle vlabel"></span></div><div class="fu-vbox"><canvas id="fu-view2"></canvas></div></div>
       </div>
+      <div class="split" data-resize="prev"></div>
+      <div class="panel fu-keys-panel" data-panel="fusion.keys"><div class="ph"><span>Keyframes</span><span class="ph-tools dim" id="fu-clip"></span></div><div id="fu-keys"></div></div>
       <div class="area row grow">
-        <div class="panel ghost grow"><div class="ph"><span>Nodes</span></div><div class="ghost-nodes"><i></i><i></i><i></i></div></div>
-        <div class="panel ghost" style="flex-basis:24%"><div class="ph"><span>Inspector</span></div></div>
+        <div class="panel" data-panel="fusion.lib" data-size="fusion.lib" style="flex-basis:15%"><div class="ph"><span>Effects</span></div><div id="fu-library" class="fxlist fu-lib"></div></div>
+        <div class="split" data-resize="prev"></div>
+        <div class="panel grow" data-panel="fusion.nodes"><div class="ph"><span>Nodes</span><span class="ph-tools"><button data-fu-add="TextPlus" title="Add Text+ (merged over the flow)">Text+</button><button data-fu-add="Background">Background</button><button data-fu-add="Transform">Transform</button><button data-fu-add="Merge">Merge</button><button data-fu-add="Blur">Blur</button><button data-fu-add="ColorCorrector" title="Color Corrector">CC</button><button data-fu-add="Rectangle" title="Rectangle mask">Rect</button></span></div><div id="fu-nodes"></div></div>
+        <div class="split" data-resize="next"></div>
+        <div class="panel" data-panel="fusion.inspector" data-size="fusion.insp" style="flex-basis:26%"><div class="ph"><span>Inspector</span></div><div id="fu-inspector" class="fu-insp"></div></div>
       </div>
-      <div class="coming-card"><div data-icon="fusion"></div><h3>Fusion is coming</h3><p>Compositing, titles and motion graphics need a node compositor in the browser. Position, zoom, rotation and crop work in the Edit page Inspector.</p><button data-goto="edit">Go to the Edit page (Shift+4)</button></div>
     </section>
 
     <!-- COLOR -->
@@ -187,14 +214,19 @@
       <div id="lightbox" class="hidden"></div>
     </section>
 
-    <!-- FAIRLIGHT (placeholder layout) -->
-    <section class="page col ghost-page" data-page="fairlight">
-      <div class="panel ghost" style="flex-basis:14%"><div class="ph"><span>Monitoring</span></div><div class="ghost-meters"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
+    <!-- FAIRLIGHT: monitoring meters, the audio tracks, the mixer -->
+    <section class="page col" data-page="fairlight">
+      <div class="panel fl-monitor-panel" data-panel="fairlight.meters"><div id="fl-monitor" class="fl-monitor"></div></div>
       <div class="area row grow">
-        <div class="panel ghost grow"><div class="ph"><span>Tracks</span></div><div class="ghost-tracks"><i></i><i></i><i></i><i></i></div></div>
-        <div class="panel ghost" style="flex-basis:26%"><div class="ph"><span>Mixer</span></div><div class="ghost-meters tall"><i></i><i></i><i></i><i></i></div></div>
+        <div class="panel grow fl-tracks">
+          <div class="tl-toolbar"><span class="dim fl-hint">Clip gain: drag the line in a clip. Fades: drag the handles at its top corners. Faders, pan, EQ and dynamics: the mixer.</span><span class="tl-zoom"><input type="range" min="0" max="100" value="40" id="fl-zoom" title="Zoom"></span></div>
+          <div id="fl-timeline" class="grow"></div>
+        </div>
+        <div class="split" data-resize="next"></div>
+        <div class="panel" data-panel="fairlight.inspector" data-size="fairlight.insp" style="flex-basis:18%"><div class="ph"><span>Inspector</span></div><div id="fl-inspector" class="fl-insp"></div></div>
+        <div class="split" data-resize="next"></div>
+        <div class="panel mixer-panel" data-panel="fairlight.mixer" data-size="fairlight.mixer" style="flex-basis:34%"><div class="ph"><span>Mixer</span></div><div class="mixer" data-mixer></div></div>
       </div>
-      <div class="coming-card"><div data-icon="fairlight"></div><h3>Fairlight is coming</h3><p>Clip audio plays in the viewer and renders as it is. Mute and solo on the Edit page tracks work for playback.</p><button data-goto="edit">Go to the Edit page (Shift+4)</button></div>
     </section>
 
     <!-- DELIVER -->

@@ -309,7 +309,7 @@ class FakeTimeline:
     def GetTrackCount(self, kind):
         return self.tracks
 
-    def AddTrack(self, kind):
+    def AddTrack(self, kind, sub=None):
         self.tracks += 1
         return True
 
@@ -350,7 +350,8 @@ class FakeMediaPool:
     def AppendToTimeline(self, infos):
         out = []
         for i in infos:
-            n = (i["endFrame"] - i["startFrame"]) if "endFrame" in i else (i["mediaPoolItem"].mark[1] + 1)
+            n = (i["endFrame"] - i["startFrame"]) if "endFrame" in i else (i["mediaPoolItem"].mark[1] + 1) \
+                if hasattr(i["mediaPoolItem"], "mark") else 1
             it = FakeTlItem(n)
             self.p.appended.append((i, it))
             out.append(it)
@@ -527,3 +528,364 @@ def test_waveform_peaks_from_the_proxy(data):
     assert media.waveform(item) == w                         # cached
     assert media.waveform({"id": "s1", "kind": "still", "audio": False, "proxy": "s1.png"}) is None
     assert media.public({**item, "name": "x"})["wave_url"] == "api/media/w1/wave"
+
+
+# ---- this pass: transitions, titles, the audio mix, Fusion lite, group edits ----
+
+def _items(job):
+    for c in job["clips"]:
+        c["item"] = {"kind": "title"} if c.get("title") else MEDIA[c["media"]]
+    return job
+
+
+def _graph(job, out="/o/out.mp4"):
+    from web_editor import ffmpeg_render
+    args, total = ffmpeg_render.build(job, {"0123456789abcdef": "/l/x.cube"}, out)
+    return args, args[args.index("-filter_complex") + 1], total
+
+
+def test_old_edits_check_and_render_as_before(data):
+    """An edit list from before this pass (no titles, transitions, audio or Fusion fields) renders the same graph."""
+    from web_editor.edit import check, has_mix
+    job = _items(check(req(), MEDIA.get))
+    assert job["mixer"] == {"tracks": {}, "master": {"fader": 0.0}} and not has_mix(job)
+    assert all(not ({"tIn", "tOut", "audio", "fusion", "title", "kind"} & set(c)) for c in job["clips"])
+    args, g, _ = _graph(job)
+    for absent in ("fade=", "geq=", "drawtext", "volume", "equalizer", "pan=", "maskedmerge"):
+        assert absent not in g
+    # the clip input is seeked to its own in point, as before
+    assert args[args.index("-ss") + 1] == "1.000000"
+
+
+def test_check_new_fields_are_cleaned_and_bad_ones_refused():
+    from web_editor.edit import check
+    clips = [{"media": "m1", "track": 1, "start": 0, "in": 30, "dur": 60,
+              "tIn": {"kind": "wipe", "dur": 12, "dir": "sideways", "color": "red"},
+              "audio": {"gain": -6, "fadeIn": 500, "fadeOut": 10}},
+             {"kind": "title", "track": 2, "start": 0, "dur": 30,
+              "title": {"text": "x" * 900, "font": "comic", "size": 50, "color": "#FF0000", "bg": "#000000"}}]
+    j = check(req(clips=clips, mixer={"tracks": {"A1": {"fader": -3, "pan": 0.5, "eq": {"low": 3}}, "Z9": {}},
+                                       "master": {"fader": -1}}), MEDIA.get)
+    a, t = j["clips"]
+    assert a["tIn"] == {"kind": "wipe", "dur": 12, "color": "#000000", "dir": "left"}
+    assert a["audio"] == {"gain": -6.0, "fadeIn": 60, "fadeOut": 10}
+    assert t["kind"] == "title" and t["media"] is None and len(t["title"]["text"]) == 500
+    assert t["title"]["font"] == "sans" and t["title"]["color"] == "#ff0000" and t["title"]["bg"] == "#000000"
+    assert list(j["mixer"]["tracks"]) == ["A1"] and j["mixer"]["tracks"]["A1"]["eq"] == {"low": 3, "mid": 0, "high": 0}
+    for bad in ({"tIn": {"kind": "spin", "dur": 5}}, {"audio": {"gain": 99}},
+                {"fusion": {"nodes": [{"id": "bad id!", "type": "Blur"}]}},
+                {"fusion": {"nodes": [{"id": "a", "type": "Blur", "inputs": {"in": "b"}},
+                                      {"id": "b", "type": "Blur", "inputs": {"in": "a"}},
+                                      {"id": "o", "type": "MediaOut", "inputs": {"in": "a"}}]}}):
+        with pytest.raises(ValueError):
+            check(req(clips=[{"media": "m1", "track": 1, "start": 0, "dur": 30, **bad}]), MEDIA.get)
+
+
+def _plan_case():
+    # V1: a (handles after) | b (handles before) with a 20 frame dissolve; c, no handles before, a dissolve that
+    # moves onto a's... no: c follows b, b has 0 frames after its out (6 s sweep), so the dissolve moves to c's head
+    # V2: a still fading in from nothing, a title with fades, a dip to color at its tail
+    return [
+        {"id": "a", "media": "m1", "track": 1, "start": 0, "in": 0, "dur": 60},
+        {"id": "b", "media": "m1", "track": 1, "start": 60, "in": 30, "dur": 60, "tIn": {"kind": "dissolve", "dur": 20}},
+        {"id": "c", "media": "m1", "track": 1, "start": 120, "in": 0, "dur": 30, "tIn": {"kind": "wipe", "dur": 10, "dir": "up"}},
+        {"id": "s", "media": "s1", "track": 2, "start": 10, "in": 0, "dur": 40, "tIn": {"kind": "dissolve", "dur": 8},
+         "tOut": {"kind": "dip", "dur": 6, "color": "#ffffff"}},
+        {"id": "t", "kind": "title", "track": 3, "start": 0, "in": 0, "dur": 50, "title": {"fadeIn": 5, "fadeOut": 7}},
+    ]
+
+
+def test_transition_plan():
+    from web_editor import fx
+    clips = _plan_case()
+    for c in clips:
+        c["item"] = {"kind": "title"} if c.get("kind") == "title" else MEDIA[c["media"]]
+        if c.get("kind") == "title":
+            c["title"] = {**c["title"], "text": "x"}
+    media_10s = 300
+    layers, notes = fx.plan(clips, 30)
+    L = {l["clip"]["id"]: l for l in layers if l["kind"] == "clip"}
+    # a/b: centered on 60, 10 frames each side (a has 240 frames after its out, b has 30 before its in)
+    assert (L["b"]["start"], L["b"]["in"]) == (50, 20) and L["b"]["fades"] == [("in", 50, 20)]
+    assert (L["a"]["start"], L["a"]["dur"]) == (0, 70)
+    # b/c: c has no frames before its in, b has (300 - 90) after: the wipe sits after the cut
+    assert L["c"]["start"] == 120 and L["c"]["wipes"] == [(120, 10, "up", False)] and L["b"]["dur"] == 10 + 60 + 10
+    assert media_10s - (30 + 60) >= 10
+    # the still fades in from what is below; its tail dips to white; the title fades
+    assert L["s"]["fades"] == [("in", 10, 8)]
+    dip = next(l for l in layers if l["kind"] == "dip")
+    assert (dip["start"], dip["dur"], dip["color"], dip["fades"]) == (44, 6, "#ffffff", [("in", 44, 6)])
+    assert sorted(L["t"]["fades"]) == [("in", 0, 5), ("out", 43, 7)]
+    # the title covers 0..50 and runs into the dissolve: one window; the wipe is another
+    assert fx.windows(layers) == [[0, 70], [120, 130]]
+    # no handles on either side: left out, with a note
+    lone = [{"id": "x", "media": "m1", "track": 1, "start": 0, "in": 0, "dur": 300, "item": MEDIA["m1"]},
+            {"id": "y", "media": "m1", "track": 1, "start": 300, "in": 0, "dur": 30, "tIn": {"kind": "dissolve", "dur": 10},
+             "item": MEDIA["m1"]}]
+    layers, notes = fx.plan(lone, 30)
+    assert all(not l["fades"] for l in layers) and "no handles" in notes[0]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
+def test_the_browser_plans_transitions_like_the_render():
+    from web_editor import fx
+    clips = _plan_case()
+    media = {"m1": {"kind": "video", "duration": 10}, "s1": {"kind": "still"}}
+    script = f"""
+import * as E from "./web_editor/static/js/editops.js";
+const clips = {json.dumps(clips)};
+const p = E.planLayers(clips, 30, {json.dumps(media)});
+console.log(JSON.stringify(p.layers.map((l) => [l.kind, l.clip ? l.clip.id : l.color, l.start, l.in, l.dur, l.fades, l.wipes])));
+"""
+    out = json.loads(subprocess.run(["node", "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, text=True,
+                                    check=True).stdout)
+    for c in clips:
+        c["item"] = {"kind": "title"} if c.get("kind") == "title" else MEDIA[c["media"]]
+        if c.get("kind") == "title":
+            c["title"] = {**c["title"], "text": "x"}
+    layers, _ = fx.plan(clips, 30)
+    want = [[l["kind"], l["clip"]["id"] if l["clip"] else l["color"], l["start"], l["in"], l["dur"],
+             [list(f) for f in l["fades"]], [list(w) for w in l["wipes"]]] for l in layers]
+    assert out == want
+
+
+def test_ffmpeg_graph_transitions_and_titles(data):
+    from web_editor.edit import check
+    clips = [{"media": "m1", "track": 1, "start": 0, "in": 0, "dur": 60},
+             {"media": "m1", "track": 1, "start": 60, "in": 30, "dur": 60, "tIn": {"kind": "dissolve", "dur": 20},
+              "tOut": {"kind": "dip", "dur": 10, "color": "#ff0000"}},
+             {"media": "s1", "track": 2, "start": 0, "dur": 30, "tIn": {"kind": "wipe", "dur": 10, "dir": "right"}},
+             {"kind": "title", "track": 3, "start": 5, "dur": 40,
+              "title": {"text": "Hello, world: it's 'quoted'", "size": 80, "bg": "#000000", "fadeIn": 5}}]
+    job = _items(check(req(clips=clips, luts={}), MEDIA.get))
+    args, g, total = _graph(job, str(data / "out.mp4"))
+    assert total == pytest.approx(120 / 30)
+    # b starts 10 frames early (source 20) for 80 frames; a runs 10 frames past its out
+    ss = [args[i + 1] for i, a in enumerate(args) if a == "-ss"]
+    assert "0.666667" in ss and args[args.index("0.666667") + 2] == "2.333333"
+    assert "fade=t=in:st=1.666667:d=0.666667:alpha=1" in g
+    assert "color=c=0xff0000@1.0000" in g and "fade=t=in:st=3.666667:d=0.333333:alpha=1" in g
+    assert "geq=" in g and "gt(X,W*(1-clip((T-0)/0.333333,0,1)))" in g and "enable='between(t,0,0.333333)'" in g
+    assert "drawtext=fontfile=" in g or "drawtext=textfile=" in g
+    assert "box=1:boxcolor=0x000000@0.6000" in g and "fade=t=in:st=0.166667:d=0.166667:alpha=1" in g
+    # the title text goes through a file, so quotes, colons and commas need no escaping
+    tf = [p for p in os.listdir(str(data / "out.mp4.text"))]
+    assert tf and open(os.path.join(str(data / "out.mp4.text"), tf[0]), encoding="utf-8").read() == "Hello, world: it's 'quoted'"
+
+
+def test_ffmpeg_audio_mix_graph():
+    from web_editor.edit import check
+    clips = [{"media": "m1", "track": 1, "start": 0, "in": 0, "dur": 90, "audio": {"gain": -6, "fadeIn": 15}},
+             {"media": "m1", "track": 2, "start": 30, "in": 0, "dur": 60, "audio": {"fadeOut": 30}}]
+    mixer = {"tracks": {"A1": {"fader": -3, "pan": 0.5, "comp": True, "eq": {"low": 4, "mid": -2, "high": 3}},
+                        "A2": {"mute": True}}, "master": {"fader": -1}}
+    job = _items(check(req(clips=clips, luts={}, mixer=mixer), MEDIA.get))
+    args, g, _ = _graph(job)
+    assert "volume='0.501187*clip(t/0.5,0,1)':eval=frame" in g
+    assert "lowshelf=f=100:t=s:w=1:g=4" in g and "equalizer=f=1000:t=q:w=0.7:g=-2" in g and "highshelf=f=8000:t=s:w=1:g=3" in g
+    assert "acompressor=threshold=0.063096" in g and "volume=0.707946" in g and "pan=stereo|c0=0.5*c0|c1=1*c1" in g
+    # A2 is muted: its clip is decoded but not mixed; the master fader is last
+    assert "amix=inputs=2:normalize=0:duration=first,volume=0.891251[aout]" in g
+    job["mixer"]["tracks"]["A2"] = {"solo": True, "mute": False, "fader": 0, "pan": 0, "comp": False, "eq": {}}
+    _, g2, _ = _graph(job)
+    assert "lowshelf" not in g2.split("[aout]")[0].split("amix=inputs=")[-1] and "[tb1]" not in g2
+    assert "volume='1*clip((2-t)/1,0,1)':eval=frame" in g2
+
+
+def test_ffmpeg_fusion_graph():
+    from web_editor import fx
+    comp = {"nodes": [
+        {"id": "In", "type": "MediaIn", "inputs": {}, "params": {}, "keys": {}},
+        {"id": "Txt", "type": "TextPlus", "inputs": {}, "params": {"text": "Hi", "font": "sans", "bold": True, "size": 100,
+                                                                     "color": "#ffffff", "x": 0.5, "y": 0.5, "opacity": 1},
+         "keys": {"x": [[0, 0.2], [30, 0.8]]}},
+        {"id": "Rect", "type": "Rectangle", "inputs": {}, "params": {"x": 0.5, "y": 0.5, "width": 0.5, "height": 0.5,
+                                                                      "soft": 4, "invert": True}, "keys": {}},
+        {"id": "Blur", "type": "Blur", "inputs": {"in": "In", "mask": "Rect"}, "params": {"size": 6}, "keys": {}},
+        {"id": "CC", "type": "ColorCorrector", "inputs": {"in": "Blur"}, "params": {"gain": 1.2, "lift": 0, "gamma": 1,
+                                                                                    "saturation": 0.5}, "keys": {}},
+        {"id": "Xf", "type": "Transform", "inputs": {"in": "Txt"}, "params": {"x": 0.5, "y": 0.5, "size": 0.5, "angle": 0,
+                                                                              "opacity": 1},
+         "keys": {"opacity": [[0, 0], [10, 1]]}},
+        {"id": "M", "type": "Merge", "inputs": {"bg": "CC", "fg": "Xf"}, "params": {"blend": 0.8}, "keys": {}},
+        {"id": "Out", "type": "MediaOut", "inputs": {"in": "M"}, "params": {}, "keys": {}}]}
+    assert fx.has_comp(comp)
+    assert not fx.has_comp({"nodes": [{"id": "i", "type": "MediaIn", "inputs": {}}, {"id": "o", "type": "MediaOut", "inputs": {"in": "i"}}]})
+    f, out = fx.fusion_graph(comp, "src", 1920, 1080, 30, 2.0, "cp0_", lambda nid, t: f"/t/{nid}.txt",
+                             lambda font, bold: "/f/arial.ttf", off_s=0.5)
+    g = ";".join(f)
+    assert out.startswith("cp0_mg")
+    assert "drawtext=fontfile='/f/arial.ttf':textfile='/t/Txt.txt'" in g
+    # keyframes in clip frames become expressions of the layer's time plus its offset into the clip
+    assert "x='(if(lt((t+0.5),0),0.2,if(lt((t+0.5),1),0.2+(0.6)*((t+0.5)-0)/1,0.8)))*1920-text_w/2'" in g
+    assert "maskedmerge" in g and "gblur=sigma=6" in g and "negate" in g and "gblur=sigma=4" in g
+    assert "lutrgb=r='255*pow(clip((val/255)*1.2+0*(1-val/255),0,1),1)'" in g and "colorchannelmixer=rr=0.6063:rg=0.3576" in g
+    assert "a='alpha(X,Y)*clip(if(lt((T+0.5),0),0,if(lt((T+0.5),0.333333)" in g
+    assert "colorchannelmixer=aa=0.8" in g and "overlay=x='(0.5)*1920-960/2'" in g
+    assert fx.kf_at([[0, 0.2], [30, 0.8]], 0.5, 15) == pytest.approx(0.5)
+
+
+def test_ffmpeg_graph_with_a_comp_clip(data):
+    from web_editor.edit import check
+    comp = {"nodes": [{"id": "In", "type": "MediaIn"}, {"id": "Bg", "type": "Background", "params": {"color": "#102030"}},
+                      {"id": "M", "type": "Merge", "inputs": {"bg": "Bg", "fg": "In"}, "params": {"blend": 0.5}},
+                      {"id": "Out", "type": "MediaOut", "inputs": {"in": "M"}}]}
+    job = _items(check(req(clips=[{"media": "m1", "track": 1, "start": 0, "in": 30, "dur": 60, "fusion": comp,
+                                   "lut": "0123456789abcdef"}]), MEDIA.get))
+    _, g, _ = _graph(job, str(data / "o.mp4"))
+    # the comp works on the clip fitted to the frame, before the grade (lut3d after the comp)
+    assert "force_original_aspect_ratio=decrease" in g and "pad=1920:1080" in g
+    assert g.index("color=c=0x102030@1.0000") < g.index("lut3d")
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
+def test_group_edit_operations():
+    script = """
+import * as E from "./web_editor/static/js/editops.js";
+const mk = (id, track, start, dur, extra = {}) => ({ id, media: "m", track, start, in: 0, dur, ...extra });
+const ok = [];
+// marquee: frames 50..130 over V1 and A2 rows
+let clips = [mk("a", 1, 0, 60), mk("b", 1, 100, 50), mk("c", 2, 40, 30), mk("d", 2, 200, 10)];
+ok.push(JSON.stringify([...E.hitClips(clips, 130, 50, [{ kind: "video", n: 1 }, { kind: "audio", n: 2 }])].sort()) === '["a","b","c"]');
+// a group move keeps offsets, stops at frame 0, never goes onto a locked track
+let r = E.moveGroup(clips, new Set(["a", "c"]), -10, 1, { locked: (t) => t === 3 });
+ok.push(r.dF === 0 && r.dT === 0, clips.find((c) => c.id === "c").start === 40);
+clips = [mk("a", 1, 0, 60), mk("b", 1, 100, 50), mk("c", 2, 40, 30), mk("x", 3, 0, 300)];
+r = E.moveGroup(clips, new Set(["a", "c"]), 20, 0, { locked: (t) => t === 3 });
+const at = (id) => r.clips.find((c) => c.id === id);
+ok.push(at("a").start === 20 && at("c").start === 60 && at("b").start === 100);
+// moving onto another clip overwrites the part under it (b is cut to start at 80 + 60 = 140? no: a ends at 80)
+r = E.moveGroup(r.clips, new Set(["a"]), 50, 0, { cloneClip: (c) => ({ ...c, id: c.id + "2" }) });
+const b = r.clips.filter((c) => c.id.startsWith("b"));
+ok.push(b.length === 1 && b[0].start === 130 && b[0].in === 30 && b[0].dur === 20);
+// clips on a locked track are not part of a move
+ok.push(E.moving(clips, new Set(["a", "x"]), (t) => t === 3).map((c) => c.id).join() === "a");
+// snapping: the group's nearest edge pulls it onto a point
+ok.push(E.snapGroup([{ start: 10, dur: 20 }, { start: 50, dur: 10 }], 3, [64], 5) === 4);
+// ripple delete of overlapping clips on two tracks closes the gap once
+clips = [mk("a", 1, 0, 50), mk("b", 1, 50, 50), mk("c", 2, 60, 20), mk("d", 1, 100, 30), mk("e", 2, 120, 10)];
+let left = E.deleteGroup(clips, new Set(["b", "c"]), true);
+ok.push(left.map((c) => c.id + c.start).join() === "a0,d50,e70");
+left = E.deleteGroup([mk("a", 1, 0, 50), mk("b", 1, 50, 50), mk("d", 2, 100, 30)], new Set(["b"]), true, (t) => t === 2);
+ok.push(left.map((c) => c.id + c.start).join() === "a0,d100");
+// keyframes, clip audio gain and fades, balance pan, Cut page helpers
+ok.push(E.kfAt([[0, 0], [10, 1]], 5, 5) === 0.5 && E.kfAt([], 0.7, 3) === 0.7 && E.kfAt([[4, 2]], 0, 99) === 2);
+const g = E.clipAudioGain({ dur: 100, audio: { gain: -6, fadeIn: 10, fadeOut: 20 } }, 5);
+ok.push(Math.abs(g - 0.5 * Math.pow(10, -6 / 20)) < 1e-9, E.panGains(0.5).join() === "0.5,1");
+ok.push(E.nearestEdit([mk("a", 1, 0, 60), mk("b", 1, 60, 40)], 70) === 60);
+ok.push(E.freeTrackAbove([mk("a", 1, 0, 60), mk("b", 2, 0, 60)], 1, 10, 20) === 3);
+ok.push(JSON.stringify(E.audibleTracks({ A1: { mute: true }, A3: { solo: true } }, [1, 2, 3])) === "[3]");
+console.log(JSON.stringify(ok));
+"""
+    out = subprocess.run(["node", "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, text=True,
+                         check=True).stdout
+    res = json.loads(out)
+    assert res == [True] * len(res), res
+
+
+def test_resolve_patches_transitions_titles_and_the_mix(data, monkeypatch):
+    from web_editor import config, ffmpeg_render, resolve_render
+    from web_editor.edit import check
+    monkeypatch.setattr(config, "RESOLVE_LUT_DIR", str(data / "resolve-luts"))
+    pieces = []
+
+    def fake_render(job, lut_paths, out_path, progress=None):
+        pieces.append((job["output"], tuple(job["range"])))
+        with open(out_path, "wb") as f:
+            f.write(b"x")
+        return out_path
+    monkeypatch.setattr(ffmpeg_render, "render", fake_render)
+    enabled = {}
+    FakeTimeline.SetTrackEnable = lambda self, kind, i, on: enabled.__setitem__((kind, i), on) or True
+    try:
+        pm, s = _fake_session(monkeypatch, FakeProject("WebEditor old"))
+        clips = [{"media": "m1", "track": 1, "start": 0, "in": 0, "dur": 60},
+                 {"media": "m1", "track": 1, "start": 60, "in": 30, "dur": 30, "tIn": {"kind": "dissolve", "dur": 20},
+                  "audio": {"gain": -6}},
+                 {"kind": "title", "track": 2, "start": 70, "dur": 10, "title": {"text": "Hi"}}]
+        job = _items(check(req(clips=clips, luts={}), MEDIA.get))
+        resolve_render.render(job, str(data / "out"), lambda *a: None, lambda *a: None)
+        p = pm.current
+        # the dissolve (50..70) and the title (70..80) are one window, pre-rendered once and laid on V3
+        assert pieces[0] == ("patch", (50, 80)) and pieces[1] == ("wav", (0, 90))
+        patch = [i for i, it in p.appended if i.get("trackIndex") == 3]
+        assert len(patch) == 1 and patch[0]["recordFrame"] == 108000 + 50 and patch[0]["endFrame"] == 29
+        # the title itself is not appended as media; the mix goes on a new audio track and clip audio is off
+        assert all(i["mediaPoolItem"].path != "" for i, _ in p.appended)
+        mix = [i for i, it in p.appended if i.get("mediaType") == 2]
+        assert len(mix) == 1 and mix[0]["mediaPoolItem"].path.endswith("mix.wav")
+        assert enabled and all(v is False for v in enabled.values())
+        # without SetTrackEnable the Resolve path gives up (auto then renders with ffmpeg)
+        del FakeTimeline.SetTrackEnable
+        pm2, s2 = _fake_session(monkeypatch, FakeProject("WebEditor old"))
+        with pytest.raises(RuntimeError, match="SetTrackEnable"):
+            resolve_render.render(job, str(data / "out2"), lambda *a: None, lambda *a: None)
+    finally:
+        if hasattr(FakeTimeline, "SetTrackEnable"):
+            del FakeTimeline.SetTrackEnable
+
+
+def _tone_clip(path, freq, color, seconds=2):
+    subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                    f"color=c={color}:s=320x180:r=30:d={seconds}", "-f", "lavfi", "-i",
+                    f"sine=frequency={freq}:duration={seconds}", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                    "-shortest", path], check=True, timeout=60)
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_real_ffmpeg_render_dissolve_title_and_fader(data, monkeypatch):
+    from web_editor import edit, ffmpeg_render
+    red, blue = str(data / "red.mp4"), str(data / "blue.mp4")
+    _tone_clip(red, 440, "red")
+    _tone_clip(blue, 660, "blue")
+    M = {"r": {"id": "r", "name": "r", "path": red, "kind": "video", "width": 320, "height": 180, "fps": 30, "duration": 2,
+               "audio": True},
+         "b": {"id": "b", "name": "b", "path": blue, "kind": "video", "width": 320, "height": 180, "fps": 30, "duration": 2,
+               "audio": True}}
+
+    def job_with(fader):
+        r = {"edit_id": "t", "name": "t", "engine": "ffmpeg", "timeline": {"fps": 30, "fit": "fill"},
+             "clips": [{"media": "r", "track": 1, "start": 0, "in": 0, "dur": 30},
+                       {"media": "b", "track": 1, "start": 30, "in": 15, "dur": 30, "tIn": {"kind": "dissolve", "dur": 20}},
+                       {"kind": "title", "track": 2, "start": 40, "dur": 20,
+                        "title": {"text": "TITLE", "size": 200, "color": "#00ff00", "bold": True}}],
+             "mixer": {"tracks": {"A1": {"fader": fader}}}}
+        j = edit.check(r, M.get)
+        for c in j["clips"]:
+            c["item"] = {"kind": "title"} if c.get("title") else M[c["media"]]
+        return j
+    out = str(data / "a.mp4")
+    ffmpeg_render.render(job_with(0), {}, out)
+
+    def px(t, x, y):
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", str(t), "-i", out, "-frames:v", "1", "-vf",
+                              f"crop=2:2:{x}:{y}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True,
+                             check=True).stdout
+        return list(raw[:3])
+    r0, mid, b1 = px(0.1, 100, 100), px(30.2 / 30, 100, 100), px(59 / 30, 100, 100)
+    assert r0[0] > 200 and r0[2] < 60 and b1[2] > 200 and b1[0] < 60
+    assert 80 < mid[0] < 180 and 80 < mid[2] < 180          # half red, half blue at the cut
+    # the title's green around the center of the frame
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", str(50 / 30), "-i", out, "-frames:v", "1", "-vf",
+                          "crop=800:300:560:390", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True,
+                         check=True).stdout
+    green = sum(1 for i in range(0, len(raw), 3) if raw[i + 1] > 200 and raw[i] < 80 and raw[i + 2] < 80)
+    assert green > 5000
+    ld0 = ffmpeg_render.measure(job_with(0))
+    ld6 = ffmpeg_render.measure(job_with(-6))
+    assert ld0["integrated"] - ld6["integrated"] == pytest.approx(6, abs=0.3)
+
+
+def test_server_loudness_endpoint(data, monkeypatch):
+    from web_editor import ffmpeg_render, media
+    monkeypatch.setattr(media, "get", lambda mid: MEDIA.get(mid))
+    monkeypatch.setattr(ffmpeg_render, "measure", lambda job: {"integrated": -20.0, "clips": len(job["clips"])})
+    srv = _serve(data)
+    port = srv.server_address[1]
+    try:
+        st, _, body = _get(port, "/api/loudness", "POST", json.dumps(req()).encode(), {"X-Web-Editor": "1"})
+        assert st == 200 and json.loads(body)["loudness"] == {"integrated": -20.0, "clips": 2}
+        assert _get(port, "/api/loudness", "POST", b"{}")[0] == 403
+    finally:
+        srv.shutdown()
+        srv.server_close()
