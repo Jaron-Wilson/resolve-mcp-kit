@@ -1,8 +1,25 @@
 // The Color page: serial node graph, primaries wheels, custom curves, LUT list, clip strip.
 
-import { defaultNode, cloneNode, evalCurve, identityCurve, LUMA, DEFAULT_PIVOT } from "./grade.js";
+import { defaultNode, evalCurve, identityCurve, gradeToJSON, gradeFromJSON, LUMA, DEFAULT_PIVOT } from "./grade.js";
 import { $, $$, el, scrub, contextMenu, dialog, toast } from "./ui.js";
+import { icon } from "./icons.js";
 import { cbcr } from "./scopes.js";
+
+const SOON = {
+  match: ["Color Match", "Matching a shot to a chart is coming."],
+  hdr: ["HDR", "HDR zone wheels are coming."],
+  rgbmixer: ["RGB Mixer", "The RGB mixer is coming."],
+  motion: ["Motion Effects", "Temporal and spatial noise reduction and motion blur are coming."],
+  warper: ["Color Warper", "The hue and saturation mesh is coming."],
+  qualifier: ["Qualifier", "HSL and RGB keying to isolate a color is coming."],
+  window: ["Window", "Power windows (shapes that limit a node) are coming."],
+  tracker: ["Tracker", "Tracking windows across the shot is coming."],
+  magicmask: ["Magic Mask", "Object masks are coming."],
+  blur: ["Blur", "Blur, sharpen and mist are coming."],
+  key: ["Key", "Key input and output gain are coming."],
+  sizing: ["Sizing", "Node sizing is coming. Clip position, zoom, rotation and crop are in the Edit page Inspector."],
+  keyframes: ["Keyframes", "Animating a grade over time is coming."],
+};
 
 const WHEELS = [
   { key: "lift", title: "Lift", neutral: 0, scale: 0.15, ring: 0.0015, show: (v) => v, digits: 2 },
@@ -22,16 +39,37 @@ export class ColorPage {
     this.curveCh = "y";
     this.buildPrimaries();
     this.buildCurves();
-    $$("#palette-tabs button[data-pal]").forEach((b) => b.addEventListener("click", () => this.showPalette(b.dataset.pal)));
+    for (const b of $$(".palette .ptabs button[data-pal]")) {
+      // the label in its own span, so a narrow palette can show icons only (see .palette in the stylesheet)
+      for (const n of [...b.childNodes]) {
+        if (n.nodeType !== 3 || !n.textContent.trim()) continue;
+        b.title = n.textContent.trim();
+        b.insertBefore(el("span", { class: "lbl" }, n.textContent), n);
+        b.removeChild(n);
+      }
+      if (b.hasAttribute("data-soon")) b.title += " (coming)";
+      b.addEventListener("click", () => this.showPalette(b.closest(".palette"), b.dataset.pal));
+    }
   }
 
   node() { return this.app.currentNode(); }
 
   changed(commit = false) { this.app.gradeChanged(commit); }
 
-  showPalette(name) {
-    $$("#palette-tabs button[data-pal]").forEach((b) => b.classList.toggle("on", b.dataset.pal === name));
-    $$(".pal").forEach((p) => p.classList.toggle("hidden", p.dataset.palBody !== name));
+  // each palette panel has its own tabs; a tab that is not in this version shows what is coming instead of a palette
+  showPalette(panel, name) {
+    const soon = SOON[name];
+    $$(".ptabs button[data-pal]", panel).forEach((b) => b.classList.toggle("on", b.dataset.pal === name));
+    $$(".pal", panel).forEach((p) => p.classList.toggle("hidden", p.dataset.palBody !== (soon ? "soon" : name)));
+    $$("[data-pal-tools]", panel).forEach((t) => t.classList.toggle("hidden", t.dataset.palTools !== name));
+    if (soon) {
+      const body = $("[data-pal-body=soon]", panel);
+      body.innerHTML = "";
+      body.append(el("div", { class: "soon-card" }, el("div", { class: "sic", html: icon(name === "magicmask" ? "magicmask" : name === "keyframes" ? "keyframes" : $(`button[data-pal=${name}] i`, panel)?.dataset.icon || "info") }),
+        el("b", {}, soon[0]), el("span", { class: "badge" }, "Coming"), el("span", {}, soon[1]),
+        el("span", {}, "The grade on this node is not changed. Primaries, Curves and LUTs work today.")));
+    }
+    this.app.drawScopes(true);
     this.refresh();
   }
 
@@ -46,6 +84,7 @@ export class ColorPage {
     this.scrubs = [];
     const N = () => this.node() || {};
     bar.append(
+      el("span", { class: "ptitle" }, "Primaries - Color Wheels"),
       kv("Temp", () => N().temp ?? 0, (v) => { if (this.node()) this.node().temp = v; }, { step: 5, min: -2000, max: 2000, digits: 1, def: 0 }),
       kv("Tint", () => N().tint ?? 0, (v) => { if (this.node()) this.node().tint = v; }, { step: 0.25, min: -100, max: 100, digits: 2, def: 0 }),
       kv("Contrast", () => N().contrast ?? 1, (v) => { if (this.node()) this.node().contrast = v; }, { step: 0.002, min: 0, max: 2, digits: 3, def: 1 }),
@@ -57,8 +96,8 @@ export class ColorPage {
     wheels.append(...this.wheelEls.map((x) => x.root));
     root.append(wheels);
     const bar2 = el("div", { class: "prim-bar" });
-    bar2.append(kv("Sat", () => N().sat ?? 50, (v) => { if (this.node()) this.node().sat = v; }, { step: 0.2, min: 0, max: 100, digits: 2, def: 50 }));
-    bar2.append(el("span", { style: "color:var(--faint)" }, "Drag a wheel or the ring under it. Shift for fine, double-click to reset."));
+    bar2.append(kv("Saturation", () => N().sat ?? 50, (v) => { if (this.node()) this.node().sat = v; }, { step: 0.2, min: 0, max: 100, digits: 2, def: 50 }));
+    bar2.append(el("span", { style: "color:var(--faint);margin-left:auto" }, "Drag a wheel or the ring under it. Shift for fine, double-click to reset."));
     root.append(bar2);
   }
 
@@ -66,7 +105,7 @@ export class ColorPage {
 
   makeWheel(w) {
     const root = el("div", { class: "wheel" });
-    const reset = el("button", { title: `Reset ${w.title}`, html: "&#8634;" });
+    const reset = el("button", { title: `Reset ${w.title}`, html: icon("reset"), style: "width:13px;height:13px" });
     root.append(el("div", { class: "wtitle" }, el("span", {}, w.title), reset));
     const disc = el("canvas", { class: "disc", width: 300, height: 300 });
     const ring = el("div", { class: "ring", title: `${w.title} master: drag left or right` });
@@ -87,7 +126,7 @@ export class ColorPage {
       this.reg(s);
       vals.append(s);
     }
-    for (const l of labels) vals.append(el("div", { class: "lab" }, l));
+    for (const l of labels) vals.append(el("div", { class: `lab ${l.toLowerCase()}` }, l));
     const doReset = () => {
       const n = this.node();
       if (!n) return;
@@ -185,7 +224,7 @@ export class ColorPage {
   buildCurves() {
     const root = $("#curves");
     root.innerHTML = "";
-    const cv = el("canvas", { width: 520, height: 520, style: "width:260px;height:260px" });
+    const cv = el("canvas", { width: 520, height: 520, style: "width:220px;height:220px" });
     this.curveCanvas = cv;
     const chs = el("div", { class: "chs" });
     for (const ch of ["y", "r", "g", "b"]) {
@@ -248,9 +287,18 @@ export class ColorPage {
     cv.addEventListener("pointerup", () => { if (drag) this.changed(true); drag = null; });
   }
 
+  sizeCurves() {
+    const cv = this.curveCanvas;
+    const box = $("#curves");
+    if (!cv || !box || !box.clientHeight) return;
+    const size = Math.round(Math.max(120, Math.min(420, box.clientHeight - 14, box.clientWidth - 200)));
+    if (cv.style.width !== `${size}px`) { cv.style.width = cv.style.height = `${size}px`; cv.width = cv.height = size * 2; }
+  }
+
   drawCurves() {
     const cv = this.curveCanvas;
     if (!cv) return;
+    this.sizeCurves();
     const ctx = cv.getContext("2d");
     const S = cv.width;
     ctx.fillStyle = "#141416";
@@ -270,7 +318,7 @@ export class ColorPage {
       const on = ch === this.curveCh;
       ctx.strokeStyle = colors[ch];
       ctx.globalAlpha = on ? 1 : 0.35;
-      ctx.lineWidth = on ? 3 : 1.5;
+      ctx.lineWidth = (on ? 3 : 1.5) * (S / 520);
       ctx.beginPath();
       for (let i = 0; i <= 256; i++) {
         const x = i / 256, y = evalCurve(pts, x);
@@ -280,7 +328,7 @@ export class ColorPage {
       ctx.stroke();
       if (on) {
         ctx.fillStyle = colors[ch];
-        for (const [x, y] of pts) { ctx.beginPath(); ctx.arc(x * S, S - y * S, 7, 0, Math.PI * 2); ctx.fill(); }
+        for (const [x, y] of pts) { ctx.beginPath(); ctx.arc(x * S, S - y * S, S / 70, 0, Math.PI * 2); ctx.fill(); }
       }
     }
     ctx.globalAlpha = 1;
@@ -290,51 +338,69 @@ export class ColorPage {
 
   drawNodes() {
     const root = $("#nodes");
+    if (!root) return;
     const clip = this.app.currentClip();
     root.innerHTML = "";
-    if (!clip) { root.append(el("div", { class: "empty" }, "Put a clip on the timeline (Edit page) to grade it.")); return; }
+    if (!clip) { root.append(el("div", { class: "empty" }, "Put a clip on the timeline (Edit page) to grade it.")); $("#node-name").textContent = ""; return; }
     const g = clip.grade;
-    const NW = 86, NH = 54, GAP = 34, X0 = 40, Y0 = 46;
-    const width = X0 + g.nodes.length * (NW + GAP) + 40;
+    const m = this.app.media[clip.media] || {};
+    // node boxes: a label strip with the number, the clip's picture, an input on the left and an output on the right
+    const NW = 98, NH = 72, LAB = 15, GAP = 40, X0 = 60;
+    const H = Math.max(150, root.clientHeight - 4);
+    const Y0 = Math.max(30, Math.round(H * 0.36 - NH / 2));
+    const width = Math.max(X0 + g.nodes.length * (NW + GAP) + 50, root.clientWidth - 2);
     const svgNS = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(svgNS, "svg");
-    svg.setAttribute("width", Math.max(width, root.clientWidth - 2));
-    svg.setAttribute("height", Math.max(150, root.clientHeight - 4));
+    svg.setAttribute("width", width);
+    svg.setAttribute("height", H);
     const mk = (tag, attrs, parent = svg) => {
       const e = document.createElementNS(svgNS, tag);
       for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
       parent.append(e);
       return e;
     };
-    const cy = Y0 + NH / 2;
-    // the source and output markers, and the links
-    mk("circle", { cx: 14, cy, r: 6, class: "node-io" });
-    const outX = X0 + g.nodes.length * (NW + GAP) - GAP + 26;
-    mk("circle", { cx: outX, cy, r: 6, class: "node-io" });
-    let px = 20;
+    const cy = Y0 + LAB + (NH - LAB) / 2;
+    const outX = width - 24;
+    // the clip's source on the left edge and the output on the right edge
+    const io = (x, label) => {
+      const gr = mk("g", { class: "node-io", transform: `translate(${x},${cy - 9})` });
+      mk("rect", { x: 0, y: 0, width: 22, height: 18, rx: 4 }, gr);
+      const t = mk("text", { x: 11, y: 12.5, "text-anchor": "middle" }, gr);
+      t.textContent = label;
+    };
+    io(2, "IN");
+    io(outX, "OUT");
+    let px = 24;
     g.nodes.forEach((n, i) => {
       const x = X0 + i * (NW + GAP);
-      mk("path", { d: `M${px},${cy} C${px + 16},${cy} ${x - 16},${cy} ${x},${cy}`, class: "node-link" });
-      px = x + NW;
+      mk("path", { d: `M${px},${cy} C${px + 20},${cy} ${x - 20},${cy} ${x - 4},${cy}`, class: "node-link" });
+      px = x + NW + 4;
     });
-    mk("path", { d: `M${px},${cy} C${px + 10},${cy} ${outX - 16},${cy} ${outX - 6},${cy}`, class: "node-link" });
+    mk("path", { d: `M${px},${cy} C${px + 20},${cy} ${outX - 20},${cy} ${outX},${cy}`, class: "node-link" });
     g.nodes.forEach((n, i) => {
       const x = X0 + i * (NW + GAP);
       const grp = mk("g", { class: `node-box${i === this.app.state.nodeIndex ? " sel" : ""}${n.enabled ? "" : " off"}`,
         transform: `translate(${x},${Y0})` });
       mk("rect", { class: "body", x: 0, y: 0, width: NW, height: NH, rx: 5 }, grp);
-      mk("circle", { cx: 0, cy: NH / 2, r: 3.5, class: "node-port" }, grp);
-      mk("circle", { cx: NW, cy: NH / 2, r: 3.5, class: "node-port" }, grp);
-      const t1 = mk("text", { x: 8, y: 16, class: "num" }, grp);
+      mk("rect", { class: "lab", x: 1, y: 1, width: NW - 2, height: LAB, rx: 4 }, grp);
+      if (m.thumb_url) mk("image", { href: m.thumb_url, x: 6, y: LAB + 5, width: NW - 12, height: NH - LAB - 10, preserveAspectRatio: "xMidYMid slice" }, grp);
+      // inputs: picture (green) and key (blue); outputs the same
+      mk("path", { d: `M-5,${cy - Y0 - 5} L1,${cy - Y0} L-5,${cy - Y0 + 5} Z`, class: "node-port-in" }, grp);
+      mk("path", { d: `M-5,${NH - 12} L1,${NH - 8} L-5,${NH - 4} Z`, class: "node-port-key" }, grp);
+      mk("path", { d: `M${NW - 1},${cy - Y0 - 5} L${NW + 5},${cy - Y0} L${NW - 1},${cy - Y0 + 5} Z`, class: "node-port-out" }, grp);
+      mk("path", { d: `M${NW - 1},${NH - 12} L${NW + 5},${NH - 8} L${NW - 1},${NH - 4} Z`, class: "node-port-key" }, grp);
+      const t1 = mk("text", { x: 6, y: 11.5, class: "num" }, grp);
       t1.textContent = String(i + 1).padStart(2, "0");
-      const t2 = mk("text", { x: 8, y: 34 }, grp);
-      t2.textContent = (n.label || "").slice(0, 12);
+      const t2 = mk("text", { x: 24, y: 11.5 }, grp);
+      t2.textContent = (n.label && n.label !== String(i + 1).padStart(2, "0") ? n.label : "").slice(0, 11);
       const tags = [];
       if (!n.enabled) tags.push("off");
       if (n.lut) tags.push("LUT");
       if (Object.values(n.curves).some((c) => c.length > 2 || c[0][1] !== 0 || c[c.length - 1][1] !== 1)) tags.push("curves");
-      const t3 = mk("text", { x: 8, y: 48, class: "num" }, grp);
-      t3.textContent = tags.join(" ");
+      if (tags.length) {
+        const t3 = mk("text", { x: NW / 2, y: NH + 12, class: "tags", "text-anchor": "middle" }, grp);
+        t3.textContent = tags.join(" · ");
+      }
       grp.addEventListener("pointerdown", (e) => {
         if (e.button !== 0) return;
         this.app.selectNode(i);
@@ -449,8 +515,8 @@ export class ColorPage {
     const n = this.node();
     const cur = n && n.lut ? n.lut.name : null;
     const mk = (name, label) => {
-      const row = el("div", { class: `lut${cur === name ? " on" : ""}`, title: name ? "Apply to the current node" : "No LUT on this node" },
-        el("span", {}, label));
+      const row = el("div", { class: `lut${cur === name ? " on" : ""}${name ? "" : " none"}`, title: name ? "Apply to the current node" : "No LUT on this node" },
+        el("span", { class: "sw" }), el("span", {}, label));
       row.addEventListener("click", async () => {
         const node = this.node();
         if (!node) return;
@@ -467,7 +533,62 @@ export class ColorPage {
     if (!this.app.lutNames.length) root.append(el("div", { class: "empty" }, "Add a .cube LUT to use it on a node."));
   }
 
-  // ---- clip strip and clip info ----
+  // ---- the gallery: stills keep a frame and its grade; double-click applies the grade to the current clip ----
+
+  async grabStill() {
+    const clip = this.app.currentClip();
+    if (!clip) { toast("Select a clip first"); return; }
+    const img = this.app.viewer.readSmall(240);
+    if (!img) return;
+    const cv = document.createElement("canvas");
+    cv.width = img.w; cv.height = img.h;
+    const ctx = cv.getContext("2d");
+    const id = ctx.createImageData(img.w, img.h);
+    for (let y = 0; y < img.h; y++) {
+      const src = (img.bottomUp ? img.h - 1 - y : y) * img.w * 4;
+      id.data.set(img.px.subarray(src, src + img.w * 4), y * img.w * 4);
+    }
+    ctx.putImageData(id, 0, 0);
+    const G = this.app.state.gallery;
+    const n = G.length ? Math.max(...G.map((g) => g.n || 0)) + 1 : 1;
+    G.push({ n, label: `1.${n}`, img: cv.toDataURL("image/jpeg", 0.8), grade: gradeToJSON(clip.grade), tc: this.app.tc(this.app.state.playhead),
+      clip: (this.app.media[clip.media] || {}).name || "" });
+    this.app.commit();
+    this.drawGallery();
+    toast(`Still ${G[G.length - 1].label} saved`);
+  }
+
+  async applyStill(st) {
+    const clip = this.app.currentClip();
+    if (!clip) { toast("Select a clip first"); return; }
+    for (const n of st.grade.nodes || []) if (n.lut) { try { await this.app.loadLut(n.lut); } catch (e) { toast(`LUT ${n.lut} is missing`); } }
+    clip.grade = gradeFromJSON(JSON.parse(JSON.stringify(st.grade)), this.app.lutCache);
+    this.app.state.nodeIndex = 0;
+    this.changed(true);
+    toast(`Applied the grade from still ${st.label}`);
+  }
+
+  drawGallery() {
+    const root = $("#gallery");
+    if (!root) return;
+    root.innerHTML = "";
+    const G = this.app.state.gallery || [];
+    if (!G.length) root.append(el("div", { class: "empty" }, "Grab a still (Ctrl+Alt+G) to keep a frame and its grade. Double-click a still to apply its grade."));
+    for (const st of G) {
+      const it = el("div", { class: "still", title: `${st.clip} at ${st.tc}\nDouble-click to apply this grade` }, el("img", { src: st.img, draggable: "false" }), el("span", {}, st.label));
+      it.addEventListener("dblclick", () => this.applyStill(st));
+      it.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        contextMenu(e.clientX, e.clientY, [
+          { label: "Apply Grade", run: () => this.applyStill(st) },
+          { label: "Delete Still", run: () => { this.app.state.gallery = G.filter((x) => x !== st); this.app.commit(); this.drawGallery(); } },
+        ]);
+      });
+      root.append(it);
+    }
+  }
+
+  // ---- clip strip, mini timeline, clip info, lightbox ----
 
   drawStrip() {
     const root = $("#clip-strip");
@@ -477,13 +598,39 @@ export class ColorPage {
       const m = this.app.media[c.media];
       const graded = !this.app.isIdentity(c);
       const card = el("div", { class: `cs${c.id === this.app.state.clipId ? " sel" : ""}`, title: m ? m.name : "" },
+        el("div", { class: "cst" }, el("b", {}, String(i + 1).padStart(2, "0")), el("span", {}, this.app.tc(c.start)), el("span", {}, `V${c.track}`)),
         m && m.thumb_url ? el("img", { src: m.thumb_url, draggable: "false" }) : el("div", { class: "noimg" }),
-        el("div", { class: "csl" }, el("b", {}, String(i + 1).padStart(2, "0")), el("span", {}, this.app.tc(c.start)),
-          el("span", { class: "graded" }, graded ? "graded" : "")));
+        el("div", { class: "csl" }, el("span", {}, m ? (m.kind === "still" ? "Still" : "H.264") : ""), el("span", { class: "graded" }, graded ? "graded" : "")));
       card.addEventListener("click", () => this.app.selectClip(c.id, true));
       root.append(card);
     });
     if (!clips.length) root.append(el("div", { class: "empty" }, "No clips on the timeline."));
+    this.drawMiniTimeline();
+  }
+
+  drawMiniTimeline() {
+    const root = $("#mini-tl");
+    if (!root) return;
+    root.innerHTML = "";
+    const end = Math.max(1, this.app.endFrame());
+    for (const c of this.app.orderedClips())
+      root.append(el("i", { class: c.id === this.app.state.clipId ? "sel" : "", style: `left:${(c.start / end) * 100}%;width:${(c.dur / end) * 100}%;opacity:${c.track > 1 ? 0.6 : 1}` }));
+    this.miniHead = el("b", { style: `left:${(this.app.state.playhead / end) * 100}%` });
+    root.append(this.miniHead);
+    if (!root.dataset.wired) {
+      root.dataset.wired = "1";
+      root.addEventListener("pointerdown", (e) => {
+        const at = (ev) => { const r = root.getBoundingClientRect(); this.app.pause(); this.app.seek(Math.round(((ev.clientX - r.left) / r.width) * Math.max(1, this.app.endFrame()))); };
+        at(e);
+        const up = () => { window.removeEventListener("pointermove", at); window.removeEventListener("pointerup", up); };
+        window.addEventListener("pointermove", at);
+        window.addEventListener("pointerup", up);
+      });
+    }
+  }
+
+  updatePlayhead() {
+    if (this.miniHead) this.miniHead.style.left = `${(this.app.state.playhead / Math.max(1, this.app.endFrame())) * 100}%`;
   }
 
   drawClipInfo() {
@@ -492,21 +639,61 @@ export class ColorPage {
     if (!c) { root.textContent = "No clip"; return; }
     const m = this.app.media[c.media] || {};
     root.innerHTML = "";
-    root.append(el("div", {}, m.name || "?"), el("div", {}, `${m.width || "?"} x ${m.height || "?"}${m.fps ? ` at ${m.fps} fps` : ""}`),
-      el("div", {}, `V${c.track}, ${this.app.tc(c.start)} to ${this.app.tc(c.start + c.dur)}`),
-      el("div", {}, `${c.grade.nodes.length} node${c.grade.nodes.length > 1 ? "s" : ""}`));
+    const row = (k, v) => el("div", {}, `${k}: `, el("b", {}, v));
+    root.append(row("Clip", m.name || "?"), row("Source", `${m.width || "?"} x ${m.height || "?"}${m.fps ? ` at ${m.fps} fps` : ""}`),
+      row("Track", `V${c.track}`), row("Record", `${this.app.tc(c.start)} to ${this.app.tc(c.start + c.dur)}`),
+      row("Nodes", `${c.grade.nodes.length}${c.grade.nodes.some((n) => !n.enabled) ? ` (${c.grade.nodes.filter((n) => !n.enabled).length} off)` : ""}`),
+      row("Grade", this.app.isIdentity(c) ? "none" : "graded"));
+  }
+
+  toggleLightbox(on) {
+    const box = $("#lightbox");
+    on = on ?? box.classList.contains("hidden");
+    box.classList.toggle("hidden", !on);
+    $("#lightbox-btn").classList.toggle("on", on);
+    if (!on) return;
+    box.innerHTML = "";
+    const grid = el("div", { class: "lb-grid" });
+    this.app.orderedClips().forEach((c, i) => {
+      const m = this.app.media[c.media] || {};
+      const it = el("div", { class: `lb-item${c.id === this.app.state.clipId ? " sel" : ""}` }, m.thumb_url ? el("img", { src: m.thumb_url }) : el("div", { class: "noimg" }),
+        el("div", {}, el("b", {}, String(i + 1).padStart(2, "0")), el("span", {}, m.name || ""), el("span", {}, this.app.tc(c.start)), el("span", { class: "graded", style: "color:var(--accent)" }, this.app.isIdentity(c) ? "" : "graded")));
+      it.addEventListener("click", () => { this.toggleLightbox(false); this.app.selectClip(c.id, true); });
+      grid.append(it);
+    });
+    box.append(el("div", { class: "ph" }, el("span", {}, "Lightbox"), el("span", { class: "ph-tools" }, el("span", { class: "dim" }, "Click a clip to grade it, Esc to close"),
+      el("button", { onclick: () => this.toggleLightbox(false) }, "Close"))), grid);
+  }
+
+  // wheels as big as the palette allows, as in Resolve
+  sizeWheels() {
+    const box = $("#primaries");
+    if (!box || !box.clientHeight || !this.wheelEls) return;
+    const bars = [...box.querySelectorAll(".prim-bar")].reduce((a, b) => a + b.offsetHeight, 0);
+    const avail = box.clientHeight - bars - 96;
+    const col = (box.clientWidth - 20) / 4 - 12;
+    const size = Math.round(Math.max(56, Math.min(170, avail, col)));
+    for (const w of this.wheelEls) {
+      if (w.disc.style.width === `${size}px`) continue;
+      w.disc.style.width = w.disc.style.height = `${size}px`;
+      w.root.querySelector(".ring").style.width = `${size}px`;
+    }
   }
 
   refresh() {
+    this.sizeWheels();
     for (const s of this.scrubs) s.refresh();
     for (const w of this.wheelEls) w.draw();
     this.drawCurves();
     this.drawNodes();
     this.drawLuts();
+    this.drawGallery();
     this.drawStrip();
     this.drawClipInfo();
     $("[data-act=bypass]").classList.toggle("on", !!this.app.state.bypassAll);
-    $("[data-viewer-title]").textContent = this.app.state.bypassAll ? "Viewer (grades bypassed)" : "Viewer";
+    const c = this.app.currentClip();
+    const m = c && this.app.media[c.media];
+    $("[data-viewer-title]").textContent = `${m ? m.name : "Viewer"}${this.app.state.bypassAll ? " (grades bypassed)" : ""}`;
   }
 
   // light refresh while dragging: values and drawings, no rebuilding lists

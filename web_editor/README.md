@@ -45,24 +45,85 @@ opened) and stops it. Settings go in `pc/web-editor.env.cmd` (not in git):
 
 ## What works in this step
 
-- **Pages**: Media, Cut, Edit, Fusion, Color, Fairlight, Deliver along the bottom (Shift+2 to Shift+8). Edit (lite),
-  Color and Deliver work; Media shows the pool; Cut, Fusion and Fairlight say they are not in this version.
-- **Edit**: media pool (upload, drag and drop, generated test media), two video tracks with linked clip audio,
-  drag to move (onto another track too), trim either edge, blade tool (B) and split at playhead (Ctrl+B), delete
-  (Backspace) and ripple delete (Shift+Delete), insert (F9), overwrite (F10), place on top (F12), append
-  (Shift+F12), snapping (N), In and Out (I, O, Alt+X), Inspector with Zoom, Position, Rotation Angle, Flip and
-  Cropping, timeline settings (1920 x 1080 or 1080 x 1920, frame rate, "Scale entire image to fit" or "Scale full
-  frame with crop"). Undo and redo (Ctrl+Z, Ctrl+Shift+Z), autosave.
+- **Workspace**: the layout follows Resolve's pages. A menu bar (File, Edit, Trim, Timeline, Clip, Mark, View,
+  Playback, Color, Workspace, Help), the interface toolbar with each page's panel toggles on the left and right and the
+  edit's name in the middle, panels that fill the window with splitters between them (drag to resize, double-click to
+  go back to the default), and the page bar along the bottom (Shift+2 to Shift+8). Which panels show and their sizes
+  are kept in the browser until Workspace > Reset UI Layout. Help > Keyboard Shortcuts lists every key.
+- **Media**: Media Storage (import, test media, drop anywhere), the source viewer, Metadata of the selected clip, and
+  the Media Pool with a bin list, thumbnail or list view and search.
+- **Edit**: toolbar toggles for Media Pool, Effects, Edit Index, Sound Library and Inspector. Dual viewers: the source
+  viewer plays the pool clip with its own In and Out (click the viewer or press Q to make it active; I, O, Space and
+  J/K/L then work on it), the timeline viewer shows the edit; both have timecode above, a scrub bar, a jog strip and
+  transport under. Two video tracks with linked clip audio and waveforms; track headers with lock, auto track select,
+  enable (a disabled video track is hidden and left out of renders) and, on audio, solo and mute (playback). The
+  timeline toolbar: Selection (A), Trim Edit (T: dragging an edge ripples what follows, dragging the middle slips the
+  source), Blade (B), Insert (F9), Overwrite (F10), Replace (F11), Place on Top (F12), Append (Shift+F12), Snapping
+  (N), Position Lock, flags, markers (M, Shift+Up/Down), zoom to fit (Shift+Z) and the zoom slider. Drag to move
+  (onto another track too), trim either edge, split at playhead (Ctrl+B), delete (Backspace) and ripple delete
+  (Shift+Delete), In and Out (I, O, Alt+X). The Inspector has Video, Audio, Effect, Transition and File tabs and
+  collapsible sections: Transform (Zoom, Position, Rotation Angle, Flip), Cropping and Timeline Settings (1920 x 1080
+  or 1080 x 1920, frame rate, "Scale entire image to fit" or "Scale full frame with crop"). The Edit Index lists every
+  event with source and record timecodes. Undo and redo (Ctrl+Z, Ctrl+Shift+Z), autosave.
 - **Playback**: Space, J/K/L shuttle (press again to go faster, K with J or L for slow), arrows (frames, Shift for
-  seconds), Up/Down to the previous or next edit, Home/End. Proxies play in `<video>` elements; the picture is
-  composited and graded in WebGL2.
-- **Color**: serial node graph (Alt+S add after, Shift+S add before, Ctrl+D disable, Delete, drag to reorder, right
-  click menu, labels), Lift/Gamma/Gain/Offset wheels with master rings and Y R G B values, Temp, Tint, Contrast,
-  Pivot, Sat, custom curves (Y and per channel), a LUT slot per node (.cube), Shift+D bypass, the clip strip, live
-  scopes: waveform, RGB parade, vectorscope with 75 percent targets and a skin tone line, histogram (1 up or 2 up).
-- **Deliver**: presets YouTube 1080p and Vertical 1080 x 1920 (Shorts), file name, Render with (Resolve, else
-  ffmpeg / Resolve only / ffmpeg), Entire Timeline or In/Out Range, Add to Render Queue, Render All, progress,
-  the log, and a download link.
+  seconds), Up/Down to the previous or next edit, Home/End, loop (Ctrl+/). Proxies play in `<video>` elements; the
+  picture is composited and graded in WebGL2.
+- **Color**: toolbar toggles for Gallery, LUTs, Media Pool, Clips, Nodes and Lightbox. The viewer in the middle, the
+  gallery on the left (Grab Still, Ctrl+Alt+G, keeps a frame and its grade; double-click a still to apply its grade),
+  the node editor on the right (node boxes with number, label and picture, inputs and outputs, links; Alt+S add after,
+  Shift+S add before, Ctrl+D disable, Delete, drag to reorder, right click menu, double-click to label), the clip
+  strip with clip numbers, timecodes and track under it with a small timeline. The palettes along the bottom are
+  grouped as in Resolve: Primaries (Lift/Gamma/Gain/Offset wheels with master rings and Y R G B values, Temp, Tint,
+  Contrast, Pivot, Saturation), Curves (Y and per channel), Scopes (waveform, RGB parade, vectorscope with 75 percent
+  targets and a skin tone line, histogram, 1 up or 2 up) and Info. Color Match, HDR, RGB Mixer, Motion Effects, Color
+  Warper, Qualifier, Window, Tracker, Magic Mask, Blur, Key, Sizing and Keyframes have their tabs and say they are
+  coming. A LUT slot per node (.cube), Shift+D bypass.
+- **Deliver**: render settings on the left (the preset row with YouTube 1080p and Vertical 1080 x 1920, file name,
+  location, Video, Audio and File tabs with format, codec, Render with: Resolve, else ffmpeg / Resolve only / ffmpeg,
+  resolution, frame rate), the viewer and the Render Queue (Render All, progress, the log, a download link) on the
+  right, the timeline under them with Render: Entire Timeline or In/Out Range.
+- **Cut, Fusion, Fairlight**: their panel layout, dimmed, with a note that the page is coming and a button to the
+  Edit page.
+
+```mermaid
+flowchart TB
+  M["Menu bar: File, Edit, Trim, Timeline, Clip, Mark, View, Playback, Color, Workspace, Help"]
+  T["Interface toolbar: panel toggles left and right, the edit name in the middle"]
+  subgraph W["Workspace (panels with splitters, one page at a time)"]
+    direction TB
+    subgraph E["Edit page"]
+      direction TB
+      E1["Media Pool / Effects / Edit Index | Source viewer | Timeline viewer | Inspector"]
+      E2["Timeline toolbar, track headers, ruler with markers, clips, playhead"]
+      E1 --> E2
+    end
+    subgraph C["Color page"]
+      direction TB
+      C1["Gallery / LUTs | Viewer | Nodes"]
+      C2["Clip strip and mini timeline"]
+      C3["Primaries palette | Curves palette | Scopes and Info"]
+      C1 --> C2 --> C3
+    end
+    subgraph D["Deliver page"]
+      direction TB
+      D1["Render Settings | Viewer | Render Queue"]
+      D2["Timeline with Render: Entire Timeline or In/Out Range"]
+      D1 --> D2
+    end
+  end
+  P["Page bar: Media, Cut, Edit, Fusion, Color, Fairlight, Deliver"]
+  M --> T --> W --> P
+```
+
+Screenshots of every page (made with `tools/shots.mjs`, which seeds a demo edit from the generated test media):
+[Media](../docs/screens/media.png), [Cut](../docs/screens/cut.png), [Edit](../docs/screens/edit.png),
+[Fusion](../docs/screens/fusion.png), [Color](../docs/screens/color.png),
+[Fairlight](../docs/screens/fairlight.png), [Deliver](../docs/screens/deliver.png).
+
+```
+cd <a folder with playwright-core in node_modules>
+node <repo>/web_editor/tools/shots.mjs http://127.0.0.1:8972/ <out folder>     # VIEWPORT=1440x900 for another size
+```
 
 ## The color pipeline: one source of truth
 
@@ -130,7 +191,7 @@ someone's own project: run `python -m web_editor colorcheck --resolve` and it is
 | Method | Path | |
 |---|---|---|
 | GET | `api/info` | Resolve state, busy reason, presets, NVENC |
-| GET | `api/media`, `api/media/<id>/proxy`, `api/media/<id>/thumb` | the pool (proxies support Range) |
+| GET | `api/media`, `api/media/<id>/proxy`, `api/media/<id>/thumb`, `api/media/<id>/wave` | the pool (proxies support Range; wave: audio peaks, 50 per second) |
 | POST | `api/media/upload?name=`, `api/media/test` | upload a file (raw body), make test media |
 | GET/POST | `api/luts`, `api/luts/<name>.cube`, `api/luts/upload?name=` | user LUTs |
 | GET/POST | `api/edits`, `api/edits/<id>` | saved edits (the browser's state) |

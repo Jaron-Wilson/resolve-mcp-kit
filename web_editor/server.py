@@ -183,6 +183,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._file(media.proxy_path(item["id"], item["kind"]), cache=True)
             if a[2] == "thumb" and item.get("thumb"):
                 return self._file(media.thumb_path(item["id"]), "image/jpeg", cache=True)
+            if a[2] == "wave":
+                w = media.waveform(item)
+                return self._send(200, {"ok": True, "rate": w["rate"], "peaks": w["peaks"]} if w
+                                  else {"ok": True, "rate": media.WAVE_RATE, "peaks": []})
             return self._err(404, "not found")
         if a == ["luts"]:
             d = user_luts()

@@ -73,19 +73,26 @@ export function scrub({ get, set, step = 0.01, min = -Infinity, max = Infinity, 
 }
 
 let menuClose = null;
-export function contextMenu(x, y, items) {
+let menuOnClose = null;
+export function contextMenu(x, y, items, onClose) {
   const m = $("#menu");
+  hideMenu();
+  menuOnClose = onClose || null;
   m.innerHTML = "";
   for (const it of items) {
     if (it === "-") { m.append(el("div", { class: "sep" })); continue; }
-    m.append(el("div", { onclick: () => { hideMenu(); it.run(); } }, it.label, it.key ? el("span", {}, it.key) : null));
+    const cls = [it.off ? "off" : "", it.checked ? "checked" : ""].filter(Boolean).join(" ");
+    const row = el("div", { class: cls, title: it.title || null, onclick: () => { if (it.off) return; hideMenu(); it.run && it.run(); } },
+      it.label, it.key ? el("span", {}, it.key) : null);
+    if (it.swatch) row.prepend(el("i", { class: "sw", style: `background:${it.swatch}` }));
+    m.append(row);
   }
   m.classList.remove("hidden");
   const r = m.getBoundingClientRect();
   m.style.left = `${Math.min(x, innerWidth - r.width - 4)}px`;
   m.style.top = `${Math.min(y, innerHeight - r.height - 4)}px`;
   setTimeout(() => {
-    menuClose = (e) => { if (!m.contains(e.target)) hideMenu(); };
+    menuClose = (e) => { if (!m.contains(e.target) && !e.target.closest("[data-menu]")) hideMenu(); };
     document.addEventListener("pointerdown", menuClose);
   });
 }
@@ -94,6 +101,7 @@ export function hideMenu() {
   $("#menu").classList.add("hidden");
   if (menuClose) document.removeEventListener("pointerdown", menuClose);
   menuClose = null;
+  if (menuOnClose) { const f = menuOnClose; menuOnClose = null; f(); }
 }
 
 let toastT = 0;
@@ -114,6 +122,10 @@ export function dialog(title, build) {
   build(box, close);
   document.body.append(back);
   return close;
+}
+
+export function menuOpen() {
+  return !$("#menu").classList.contains("hidden");
 }
 
 export function timecode(frame, fps, startHour = 1) {
