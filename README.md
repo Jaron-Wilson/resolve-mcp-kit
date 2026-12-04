@@ -1,14 +1,16 @@
 # resolve-mcp-kit
 
-Two tools in one folder.
+Three tools in one folder.
 
 1. **A Resolve MCP server.** It lets an AI agent (Claude Code, Claude Desktop, opencode, any MCP client) see and drive
    DaVinci Resolve on your computer: read projects, import clips, build timelines, add titles, render.
 2. **site-video.** You give it a website link. It explores the site, has a language model write a script, records the
    real site in a browser, adds captions and an optional voiceover, and edits a promo video. It works with or without
    Resolve. Without Resolve, ffmpeg joins the clips.
+3. **The web editor.** A browser editor laid out like Resolve (Edit, Color, Deliver) that renders through Resolve
+   Studio, headless when Resolve is closed. See [the web editor](#the-web-editor-a-browser-editor-that-renders-through-resolve).
 
-You can use either one alone. Follow the sections in order for a first video. Skip to [With Resolve](#with-resolve-the-mcp-server)
+You can use each one alone. Follow the sections in order for a first video. Skip to [With Resolve](#with-resolve-the-mcp-server)
 for the MCP server.
 
 ## What you need
@@ -341,6 +343,13 @@ track V1 "Picture" with a dissolve on every cut, V2 "Captions", A1 the soundtrac
   afterward (`SITE_VIDEO_START_RESOLVE_ARGS`, default `-nogui`). Run the queue in your desktop session.
 - `SITE_VIDEO_RESOLVE_FOLDER` = the project folder's name (default `Site videos`).
 - Resolve 21 opens on its Project Manager screen. While it is up, scripting cannot open or create projects. Open any project first.
+
+## The web editor (a browser editor that renders through Resolve)
+
+`web_editor/` is a video editor in the browser laid out like DaVinci Resolve (Edit, Color and Deliver pages, node
+graph, wheels, curves, scopes, Resolve's shortcuts) whose renders go to DaVinci Resolve Studio on the same computer,
+headless when Resolve is closed, or to ffmpeg with the same baked LUTs. Start it with `python -m web_editor serve`;
+see [web_editor/README.md](web_editor/README.md) for the design, the color match numbers and the plan.
 
 ## Signing in to your own site
 
